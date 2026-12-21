@@ -28,6 +28,9 @@ class Recipe:
     steps: list[str]
     source: str = ""
     title: str = ""
+    sources: list[str] = field(default_factory=list)
+    breakdown: list[tuple[str, int]] = field(default_factory=list)
+    score: float = 0.0
     tags: list[str] = field(default_factory=list)
 
     def __len__(self) -> int:
@@ -73,44 +76,127 @@ def extract_steps(text: str, limit: int = 8) -> list[str]:
     return unique[:limit]
 
 
-def find_recipe(agent, topic: str, extra: str = "сайт лендинг страница создать сделай") -> Recipe | None:
-    """Найти документ с планом действий: сначала по словам, потом по смыслу."""
+def _stems(tokens) -> set[str]:
+    # 4 символа, а не 5: «сайт» и «сайты» должны сойтись
+    return {token[:4] for token in tokens if len(token) > 2}
+
+
+def _topic_match(text: str, topic_stems: set[str]) -> float:
+    """Насколько документ вообще про то, что просят: доля слов темы, найденных в тексте."""
+    if not topic_stems:
+        return 0.0
+    found = _stems(content_tokens(text)) & topic_stems
+    return len(found) / min(len(topic_stems), 3)
+
+
+def _collect_sources(agent, topic: str, extra: str, limit: int = 16) -> list[str]:
+    sources: list[str] = []
+
+    def add(src: str | None) -> None:
+        if src and src not in sources:
+            sources.append(src)
+
+    if hasattr(agent, "last_read"):
+        add(agent.last_read())
+
+    query = [token for token in content_tokens(f"{topic} {extra}") if len(token) > 2]
+    for idx in agent.search_lexical(query, limit=limit):
+        add(agent.bank.meta[idx].get("source", ""))
+
+    try:
+        for doc in agent.ask(topic, allow_network=False)["docs"]:
+            add(doc.get("source", ""))
+    except Exception:
+        pass
+    return sources
+
+
+def _dedupe(steps: list[str]) -> list[str]:
+    seen: set[str] = set()
+    unique: list[str] = []
+    for step in steps:
+        key = re.sub(r"\W+", "", step.lower())[:60]
+        if key and key not in seen:
+            seen.add(key)
+            unique.append(step)
+    return unique
+
+
+def find_recipe(
+    agent,
+    topic: str,
+    extra: str = "сайт лендинг страница создать сделай",
+    min_score: float = 0.30,
+    max_steps: int = 10,
+) -> Recipe | None:
+    """Выбрать лучший план из всех подходящих документов, а не последний прочитанный.
+
+    Оценка = совпадение с темой (0.55) + полнота плана (0.35) + свежесть (0.10).
+    Документ без шагов не участвует: энциклопедическая статья планом не является.
+    Если только что прочитанный материал сам содержит план, он идёт первым,
+    а остальные подходящие документы дополняют его шагами.
+    """
     if not len(agent.bank):
         return None
 
+    topic_stems = _stems(content_tokens(topic))
     recent = agent.last_read() if hasattr(agent, "last_read") else None
-    if recent:
-        steps = extract_steps(agent.doc_text(recent))
-        if len(steps) >= 2:
-            return Recipe(topic=topic, steps=steps, source=recent, title=recent.rsplit("/", 1)[-1])
 
-    tokens = [t for t in content_tokens(f"{topic} {extra}") if len(t) > 2]
-    for idx in agent.search_lexical(tokens, limit=6):
-        meta = agent.bank.meta[idx]
-        text = agent.doc_text(meta.get("source", "")) or agent.bank.get_text(idx)
-        if not text:
+    scored: list[tuple[float, str, list[str]]] = []
+    for source in _collect_sources(agent, topic, extra):
+        text = agent.doc_text(source) or ""
+        if len(text) < 40:
             continue
-        steps = extract_steps(text)
-        if len(steps) >= 2:
-            return Recipe(
-                topic=topic,
-                steps=steps,
-                source=meta.get("source", ""),
-                title=meta.get("title", ""),
-            )
+        steps = extract_steps(text, limit=max_steps)
+        if len(steps) < 2:
+            continue
+        match = _topic_match(text, topic_stems)
+        if topic_stems and match == 0:
+            continue  # про борщ планом для сайта не станет, сколько бы шагов там ни было
+        score = 0.55 * match + 0.35 * min(len(steps), 6) / 6
+        if source == recent:
+            score += 0.10
+        scored.append((score, source, steps))
 
-    result = agent.ask(topic, allow_network=False)
-    for doc in result["docs"]:
-        source = doc.get("source", "")
-        text = agent.doc_text(source) if source else ""
-        if not text:
-            text = doc.get("text") or ""
-        steps = extract_steps(text)
-        if len(steps) >= 2:
-            return Recipe(
-                topic=topic,
-                steps=steps,
-                source=source,
-                title=doc.get("title", ""),
-            )
-    return None
+    if not scored:
+        return None
+    scored.sort(key=lambda item: -item[0])
+    best_score, best_source, best_steps = scored[0]
+    if best_score < min_score:
+        return None
+
+    primary = next((item for item in scored if item[1] == recent), None)
+    if primary and primary[0] >= 0.7 * best_score:
+        pass
+    else:
+        primary = scored[0]
+
+    chosen = [(primary[1], primary[2])]
+    for score, source, steps in scored:
+        if source == primary[1] or len(chosen) >= 3:
+            continue
+        if score < 0.7 * best_score:
+            continue
+        chosen.append((source, steps))
+
+    merged: list[str] = []
+    seen: set[str] = set()
+    counts: dict[str, int] = {}
+    for source, source_steps in chosen:
+        for step in _dedupe(source_steps):
+            key = re.sub(r"\W+", "", step.lower())[:60]
+            if not key or key in seen or len(merged) >= max_steps:
+                continue
+            seen.add(key)
+            merged.append(step)
+            counts[source] = counts.get(source, 0) + 1
+
+    return Recipe(
+        topic=topic,
+        steps=merged,
+        source=primary[1],
+        title=primary[1].rsplit("/", 1)[-1],
+        sources=[source for source, _ in chosen],
+        breakdown=[(source, count) for source, count in counts.items()],
+        score=round(primary[0], 3),
+    )

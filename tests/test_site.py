@@ -64,6 +64,45 @@ def test_last_read_material_wins_over_older_guides(agent):
     assert "Соберите один экран" in html
 
 
+def test_several_books_are_merged_and_offtopic_is_ignored(tmp_path):
+    a = Agent(tmp_path / "kroha")
+    a.learn(
+        "Книга про сайты.\n1. Определите аудиторию и её боль.\n"
+        "2. Напишите оффер одной строкой.\n3. Соберите прототип на бумаге.",
+        source="kniga-sayty.txt",
+    )
+    a.learn(
+        "Книга про вёрстку сайта.\n1. Разметьте страницу семантическими тегами.\n"
+        "2. Подключите один файл стилей.\n3. Проверьте вёрстку на ширине 375 пикселей.",
+        source="kniga-verstka.txt",
+    )
+    a.learn(
+        "Книга про борщ.\n1. Сварите бульон на мясе.\n"
+        "2. Добавьте свёклу и капусту.\n3. Дайте настояться 20 минут.",
+        source="kniga-borsh.txt",
+    )
+    a.train()
+
+    recipe = recipes.find_recipe(a, "сайт лендинг для кофейни")
+    assert recipe is not None
+    assert len(recipe.sources) == 2, "две книги по теме должны объединиться"
+    assert "kniga-borsh.txt" not in recipe.sources, "книга про борщ планом для сайта не является"
+    assert any("оффер" in step for step in recipe.steps)
+    assert any("стилей" in step for step in recipe.steps)
+
+
+def test_offtopic_last_read_does_not_hijack_the_plan(agent):
+    agent.learn(
+        "Книга про борщ.\n1. Сварите бульон на мясе.\n2. Добавьте свёклу и капусту.",
+        source="borsh.txt",
+    )
+    agent.train()
+    result = agent.respond("создай сайт для кофейни")
+    assert "borsh.txt" not in result["answer"]
+    html = (agent.projects / "dlya-kofeyni" / "index.html").read_text(encoding="utf-8")
+    assert "Сварите бульон" not in html
+
+
 def test_site_is_built_from_the_recipe(agent):
     result = agent.respond("создай сайт для кофейни")
     assert result["intent"] == "make_site"

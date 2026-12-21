@@ -52,10 +52,15 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "learn":
         for target in args.targets:
             if target.startswith("http"):
-                n = agent.learn_url(target)
-            else:
-                n = agent.learn_file(target)
-            print(f"прочитано {n} фрагментов: {target}")
+                print(f"прочитано {agent.learn_url(target)} фрагментов: {target}")
+                continue
+            path = Path(target)
+            if path.is_dir():
+                files = sorted(p for p in path.rglob("*.txt") if p.is_file())
+                total = sum(agent.learn_file(f) for f in files)
+                print(f"прочитано {total} фрагментов: {target} ({len(files)} файлов)")
+                continue
+            print(f"прочитано {agent.learn_file(target)} фрагментов: {target}")
         print(json.dumps(agent.train(), ensure_ascii=False, indent=2))
 
     elif args.cmd == "train":

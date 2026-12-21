@@ -30,6 +30,20 @@ _ALLOWED_AST = (
 )
 
 
+def _recipe_note(recipe) -> str:
+    parts = recipe.breakdown or [(recipe.source, len(recipe.steps))]
+    total = len(recipe.steps)
+    if len(parts) == 1:
+        return f"Взял {total} {_steps_word(total)} из «{_short_source(parts[0][0])}»."
+    pieces = ", ".join(f"{count} из «{_short_source(source)}»" for source, count in parts)
+    return f"Собрал {total} {_steps_word(total)}: {pieces}."
+
+
+def _short_source(source: str) -> str:
+    name = source.rstrip("/").rsplit("/", 1)[-1]
+    return name[:40]
+
+
 def _steps_word(n: int) -> str:
     if n % 10 == 1 and n % 100 != 11:
         return "шаг"
@@ -275,7 +289,7 @@ class Skills:
         self.agent.set_current_project(project.slug)
 
         if recipe:
-            note = f"Взял {len(recipe.steps)} {_steps_word(len(recipe.steps))} из «{recipe.title or recipe.source}»."
+            note = _recipe_note(recipe)
         else:
             note = (
                 "Материала про это в памяти нет — собрал по общему шаблону. "
