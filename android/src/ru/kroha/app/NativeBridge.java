@@ -60,14 +60,15 @@ public class NativeBridge {
 
     /** Сохранить файл (base64) в «Загрузки». Возвращает путь для тоста или "". */
     @JavascriptInterface
-    public String saveFile(String name, String base64) {
+    public String saveFile(String name, String base64, String mime) {
         try {
             byte[] data = Base64.decode(base64, Base64.DEFAULT);
             String safe = name.replaceAll("[^\\w.\\-]+", "_");
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 ContentValues values = new ContentValues();
                 values.put(MediaStore.MediaColumns.DISPLAY_NAME, safe);
-                values.put(MediaStore.MediaColumns.MIME_TYPE, "text/html");
+                values.put(MediaStore.MediaColumns.MIME_TYPE,
+                        mime == null || mime.isEmpty() ? "text/plain" : mime);
                 values.put(MediaStore.MediaColumns.RELATIVE_PATH,
                         Environment.DIRECTORY_DOWNLOADS + "/Kroha");
                 Uri uri = activity.getContentResolver()

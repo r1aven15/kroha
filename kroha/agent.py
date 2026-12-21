@@ -21,6 +21,7 @@ import numpy as np
 
 from . import dialog, fetch
 from .brain import NGramLM
+from .experience import Experience
 from .intent import IntentModel
 from .llm import REASON_PROMPT, from_env
 from .hashing import DIM, bucket_of, content_tokens, embed, fit_idf
@@ -98,6 +99,8 @@ class Agent:
         self.intents = IntentModel(dim=dim).load(self.home)
         self.rules: list[dict] = []
         self.reminders: list[dict] = []
+        self.experience = Experience(self.home)
+        self._teach_queue: list[tuple[str, str]] = []
         self.skills = Skills(self)
         self.last_source: str | None = None
         self.projects = self.home / "projects"
@@ -417,6 +420,10 @@ class Agent:
         trace: list[str] = []
         prefix = ""
 
+        reaction = self.experience.react(message)
+        if reaction:
+            trace.append(f"реакция на прошлую задачу: {reaction}")
+
         due = self.pop_due_reminders()
         if due:
             prefix = "Напоминание: " + "; ".join(due) + "\n"
@@ -449,7 +456,23 @@ class Agent:
                 results.append(self.skills.run(name, slots, allow_network))
             answer = "\n".join(r.answer for r in results if r.answer)
             sources = [src for r in results for src in r.sources]
-            return self._reply(prefix + answer, steps[-1][0], 1.0, trace, started, net_before, sources)
+            ok = all(r.ok for r in results)
+            self.experience.record(
+                message, steps[-1][0], ok=ok, seconds=time.perf_counter() - started
+            )
+            if ok:
+                self._learn_phrase(message, steps[-1][0])
+            reply = self._reply(prefix + answer, steps[-1][0], 1.0, trace, started, net_before, sources)
+            code = next((r.data.get("code") for r in results if r.data.get("code")), None)
+            if code:
+                reply["code"] = code
+            return reply
+
+        if reaction == "bad":
+            hint = self._fix_hint()
+            if hint:
+                trace.append("подсказка: что именно поправить")
+                return self._reply(prefix + hint, "clarify", 1.0, trace, started, net_before)
 
         note = self.find_note(message)
         if note:
@@ -474,6 +497,7 @@ class Agent:
 
         if not self.is_trained or not len(self.bank):
             trace.append("память: пусто")
+            self.experience.record(message, "fallback", ok=False, note="память пуста")
             return self._reply(prefix + EMPTY_MEMORY, "fallback", 0.0, trace, started, net_before)
 
         memory = self.ask(message, allow_network=allow_network)
@@ -488,7 +512,23 @@ class Agent:
         if reasoned:
             trace.append(f"рассуждение: {self.llm.name}")
             return self._reply(prefix + reasoned, "reasoning", memory["confidence"], trace, started, net_before, memory["sources"])
+        self.experience.record(message, "fallback", ok=False, note="не понял")
         return self._reply(prefix + FALLBACK, "fallback", 0.0, trace, started, net_before)
+
+    def _fix_hint(self) -> str | None:
+        """«Это не так» без подробностей: спросить по делу, а не «не понял запрос»."""
+        if self.current_code():
+            return (
+                "Понял, что не так. Скажи точнее, что поправить в программе: "
+                "«добавь сохранение в файл», «добавь тесты», «перепиши на js» — "
+                "или назови задачу заново."
+            )
+        if self.current_project():
+            return (
+                "Понял, что не так. Скажи точнее: «сделай кнопку красной», "
+                "«добавь раздел Отзывы», «крупнее текст», «заголовок «Новое название»»."
+            )
+        return None
 
     def _reason(self, question: str, memory: dict) -> str | None:
         """Последний шанс: пересказать найденное локальной моделью, если она подключена."""
@@ -525,6 +565,25 @@ class Agent:
         }
 
     # ---------------------------------------------------------------- обучение
+    def _learn_phrase(self, text: str, intent: str) -> None:
+        """Удачный разбор фразы — ещё один пример для классификатора.
+
+        Переобучаем не сразу: копим пятёрку, иначе каждый ответ платит за градиенты.
+        """
+        guess, prob = self.intents.predict(text)
+        if guess == intent and prob >= 0.6:
+            return
+        self._teach_queue.append((text, intent))
+        if len(self._teach_queue) < 5:
+            return
+        for phrase, label in self._teach_queue:
+            self.intents.add(phrase, label)
+        self._teach_queue = []
+        if len(self.intents.examples) > 400:
+            self.intents.examples = self.intents.examples[-400:]
+        self.intents.fit()
+        self.intents.save(self.home)
+
     def teach(self, text: str, intent: str) -> dict:
         """Дообучить классификатор намерений одной фразой — прямо в приложении."""
         self.intents.add(text, intent)
@@ -583,6 +642,20 @@ class Agent:
 
     def set_current_project(self, slug: str) -> None:
         (self.home / "current_project.json").write_text(
+            json.dumps({"slug": slug}, ensure_ascii=False), encoding="utf-8"
+        )
+
+    def current_code(self) -> str | None:
+        path = self.home / "current_code.json"
+        if not path.exists():
+            return None
+        try:
+            return json.loads(path.read_text(encoding="utf-8")).get("slug")
+        except (ValueError, OSError):
+            return None
+
+    def set_current_code(self, slug: str) -> None:
+        (self.home / "current_code.json").write_text(
             json.dumps({"slug": slug}, ensure_ascii=False), encoding="utf-8"
         )
 

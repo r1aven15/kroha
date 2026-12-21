@@ -12,7 +12,7 @@ import re
 import time
 from dataclasses import dataclass, field
 
-from . import recipes, site
+from . import codegen, recipes, site
 
 URL_RE = re.compile(r"https?://[^\s<>\"'«»]+")
 _SUMMARY_HINT = re.compile(r"(кратко|коротко|о ч[её]м|суммир|перескаж|что (?:там|внутри)|тезис)", re.I)
@@ -22,6 +22,26 @@ _SITE_WORD = r"(?:сайт\w*|лендинг\w*|страниц\w*|визитк\w
 _SITE_VERB = re.compile(
     r"(созда|сдела|сгенерир|сверста|построй|нарису|напиш|собер|собра|замут|запил|"
     r"хочу|нуж[её]н|нужн|требует|давай|дай|как|помоги)",
+    re.I,
+)
+_CODE_WORD = re.compile(
+    r"\b(?:код|кода|коду|кодом|коде|скрипт\w*|программ\w*|прогу|функци\w*|класс\w*|"
+    r"модул\w*|утилит\w*|парсер\w*|бота?|боту|ботом)\b",
+    re.I,
+)
+_CODE_VERB = re.compile(
+    r"(напиш|напис|сдела|созда|сгенерир|сочин|запрограмм|реализу|собра|дай|нужен|"
+    r"нужна|хочу|помоги|можешь|перепиш)",
+    re.I,
+)
+_CODE_MOD = re.compile(
+    r"(в файл|сохран\w* в файл|тест\w*|самопроверк\w*|проверк\w*|"
+    r"на js|javascript|на ноде|node|аргумент\w*|комментар\w*)",
+    re.I,
+)
+_SELF_REPORT = re.compile(
+    r"(чему (ты )?научил|как ты учишься|твой опыт|что ты выучил|как ты улучша|"
+    r"статистик\w* задач|что (у тебя )?получается|твои ошибки|журнал задач)",
     re.I,
 )
 _REVISE_HINT = re.compile(
@@ -67,11 +87,20 @@ def _steps_word(n: int) -> str:
     return "шагов"
 
 
+_SLOT_FREE = {"time", "date", "stats", "capabilities", "note_list", "forget", "self_report"}
+
+
+def _needs_slots(name: str) -> bool:
+    """Навыки, которым нужен разобранный запрос, по подсказке опыта не зовём."""
+    return name not in _SLOT_FREE
+
+
 @dataclass
 class SkillResult:
     answer: str
     sources: list[str] = field(default_factory=list)
     data: dict = field(default_factory=dict)
+    ok: bool = True
 
 
 def _to_expression(text: str) -> str:
@@ -122,6 +151,9 @@ class Skills:
             "calc": self.calc,
             "make_site": self.make_site,
             "revise_site": self.revise_site,
+            "make_code": self.make_code,
+            "revise_code": self.revise_code,
+            "self_report": self.self_report,
             "summarize": self.summarize,
         }
 
@@ -149,6 +181,8 @@ class Skills:
             return [("forget", {})]
         if re.search(r"(что ты помнишь|покажи заметки|мои заметки|список заметок|что я просил запомнить|что ты записал)", low):
             return [("note_list", {})]
+        if _SELF_REPORT.search(low):
+            return [("self_report", {})]
         if re.search(r"(сколько (ты )?занимаешь|сколько памяти|размер памяти|сколько весишь|твои размеры|статистика памяти)", low):
             return [("stats", {})]
         if re.search(r"(что ты умеешь|что ты можешь|твои возможности|^помощь$|^help$|какие у тебя навыки|список команд)", low):
@@ -158,12 +192,18 @@ class Skills:
         if re.search(r"(какое сегодня число|какая (сегодня )?дата|какой сегодня день|какое число)", low):
             return [("date", {})]
 
+        if _CODE_WORD.search(low) and _CODE_VERB.search(low):
+            return self._code_plan(text)
+
         m = re.search(_SITE_WORD + r"\s*(.*)$", low)
         if m and _SITE_VERB.search(low):
             return self._site_plan(m.group(1))
 
         if self.agent.current_project() and _REVISE_HINT.search(low):
             return [("revise_site", {"feedback": text})]
+
+        if self.agent.current_code() and _CODE_MOD.search(low):
+            return [("revise_code", {"feedback": text})]
 
         m = re.match(r"^(?:запомни|запиши|сохрани|отметь|добавь в заметки)[,:]?\s*(?:что\s+)?(.+)$", text, re.I)
         if m:
@@ -184,11 +224,28 @@ class Skills:
         if m:
             return [("summarize", {"query": m.group(1).strip()})]
 
-        # голая ссылка без «прочитай» — всё равно читаем, человек её за этим и прислал
+        # голая ссылка без «прочитай» — всё равно читаем, человек её за этим и присылал
         if url:
             return [("learn_url", {"url": url.group(0)})]
 
+        # правил не хватило — спрашиваем опыт: что обычно делают по таким словам
+        suggested = self.agent.experience.suggest(text) if hasattr(self.agent, "experience") else None
+        if suggested == "make_code":
+            return [("make_code", {"task": text})]
+        if suggested == "make_site":
+            return self._site_plan("")
+        if suggested in self.registry and not _needs_slots(suggested):
+            return [(suggested, {})]
         return []
+
+    def _code_plan(self, text: str) -> list[tuple[str, dict]]:
+        """«напиши код, который считает слова» → задача для генератора."""
+        match = _CODE_WORD.search(text)
+        tail = text[match.end():].strip(" .,:;—–-\n") if match else text
+        tail = re.sub(r"^(?:для|на|по|под|котор\w*|что\w*|про|чтобы)\s+", "", tail, flags=re.I)
+        if _CODE_MOD.search(tail) and not re.search(r"(csv|json|текст|слов|файл|сервер|класс|парс)", tail, re.I):
+            tail = ""
+        return [("make_code", {"task": tail})]
 
     def _site_plan(self, tail: str) -> list[tuple[str, dict]]:
         """«сайт для кофейни, потом сделай кнопку красной» → сборка + правка."""
@@ -246,12 +303,12 @@ class Skills:
 
     def learn_url(self, url: str, allow_network: bool = True) -> SkillResult:
         if not allow_network:
-            return SkillResult("Не могу сходить в сеть: сейчас офлайн-режим.")
+            return SkillResult("Не могу сходить в сеть: сейчас офлайн-режим.", ok=False)
         try:
             count = self.agent.learn_url(url)
             stats = self.agent.train()
         except Exception as exc:  # сеть, кодировка, таймаут
-            return SkillResult(f"Не смог прочитать {url}: {exc}")
+            return SkillResult(f"Не смог прочитать {url}: {exc}", ok=False)
         if not count:
             return SkillResult(f"Страница {url} прочитана, но текста для запоминания не нашлось.")
         title = self.agent.bank.meta[-1].get("title") or url
@@ -335,7 +392,8 @@ class Skills:
             return SkillResult(f"Раздела «{changes['remove_section']}» на странице нет — убирать нечего.")
         if not applied:
             return SkillResult(
-                "Понял, что что-то не так, но не понял что именно. Скажи точнее: "
+                ok=False,
+                answer="Понял, что что-то не так, но не понял что именно. Скажи точнее: "
                 "«сделай кнопку красной», «добавь раздел Отзывы», «крупнее текст», "
                 "«заголовок «Новое название»», «светлая тема»."
             )
@@ -348,6 +406,60 @@ class Skills:
         return SkillResult(
             "Поправил:\n" + "\n".join(f"• {item}" for item in applied) + f"\nОткрыть: /site/{slug}/"
         )
+
+    def make_code(self, task: str = "", allow_network: bool = True) -> SkillResult:
+        """Написать программу: файл, проверка запуском, что дальше править."""
+        result = codegen.build(self.agent, task)
+        kind_title = codegen.KINDS[result.kind].title
+        payload = {
+            "name": result.name,
+            "lang": codegen.KINDS[result.kind].lang,
+            "text": result.source,
+            "ran": result.ran,
+            "output": result.output[:400],
+        }
+        if not result.source:
+            return SkillResult(
+                f"Собрать не вышло: {result.error}.\nПопробовал: {', '.join(result.tried)}.",
+                data={"code": payload},
+                ok=False,
+            )
+        head = f"Написал {result.name} — {kind_title}."
+        if result.ran:
+            first = result.output.splitlines()[0] if result.output else ""
+            head += f" Проверил запуском: работает.\n{first}"
+        else:
+            head += f" Синтаксис в порядке, но запустить здесь не могу: {result.error or 'нет подпроцессов'}."
+        tail = (
+            f"\nЛежит в projects/{self.agent.current_code()}/{result.name}.\n"
+            f"Что дальше: «добавь сохранение в файл», «добавь тесты», «перепиши на js»."
+        )
+        preview = codegen.preview(result.source, limit=12)
+        return SkillResult(f"{head}\n\n{preview}\n{tail}", data={"code": payload})
+
+    def revise_code(self, feedback: str = "", allow_network: bool = True) -> SkillResult:
+        result, applied = codegen.revise(self.agent, feedback)
+        if result is None:
+            return SkillResult(
+                "Пока нет программы, которую можно править. Скажи «напиши код для …».",
+                ok=False,
+            )
+        state = "перезапустил — работает" if result.ran else f"но запуск не удался: {result.error}"
+        payload = {
+            "name": result.name,
+            "lang": codegen.KINDS[result.kind].lang,
+            "text": result.source,
+            "ran": result.ran,
+            "output": result.output[:400],
+        }
+        return SkillResult(
+            "Поправил:\n" + "\n".join(f"• {item}" for item in applied) + f"\n{result.name}: {state}",
+            data={"code": payload},
+        )
+
+    def self_report(self, allow_network: bool = True) -> SkillResult:
+        """Что агент понял про свою работу: без этого «улучшаюсь» не проверить."""
+        return SkillResult(self.agent.experience.report())
 
     def stats(self, allow_network: bool = True) -> SkillResult:
         s = self.agent.stats()
@@ -371,6 +483,8 @@ class Skills:
             "• пересказывать — «о чём …»\n"
             "• показывать размер памяти — «сколько памяти ты занимаешь»\n"
             "• учиться правилам — «когда я скажу X, отвечай Y»\n"
+            "• писать код — «напиши скрипт для отчёта по csv»: соберу файл и запущу его\n"
+            "• учиться на задачах — «чему ты научился» покажет журнал и что получается\n"
             "Чего не умею: рассуждать как большая модель. Я ищу и делаю, а не сочиняю."
         )
 

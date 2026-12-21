@@ -30,6 +30,9 @@
   header h1{font-size:17px;margin:0;letter-spacing:-.01em}
   header .sub{color:var(--muted);font-size:12px}
   header .grow{flex:1}
+  .code{max-height:320px;overflow:auto;margin:10px 0 0;padding:12px;border-radius:10px;
+    background:#0b1017;border:1px solid #22303f;font:12px/1.5 ui-monospace,Menlo,monospace;
+    white-space:pre;color:#cfe3ff}
   header a{color:#8b98a9;font-size:13px;text-decoration:none;padding:6px 4px}
   header button{
     background:transparent;border:1px solid var(--line);color:var(--fg);
@@ -192,20 +195,41 @@ function addSiteCard(bubble, html){
   card.querySelector('[data-act="down"]').onclick = () => downloadHtml();
   bubble.appendChild(card);
 }
-function downloadHtml(){
-  if (!lastHtml) return;
-  const a = document.createElement('a');
+function addCodeCard(bubble, code){
+  const card = document.createElement('div');
+  card.className = 'sitecard';
+  card.innerHTML = '<b>' + esc(code.name) + '</b>' +
+    (code.ran ? ' <span class="meta">проверен запуском</span>' : '') +
+    '<div class="row"><button data-act="show">Показать код</button>' +
+    '<button data-act="down" class="ghost">Скачать файл</button></div>' +
+    '<pre class="code" hidden></pre>';
+  const pre = card.querySelector('pre');
+  pre.textContent = code.text;
+  card.querySelector('[data-act="show"]').onclick = e => {
+    pre.hidden = !pre.hidden;
+    e.target.textContent = pre.hidden ? 'Показать код' : 'Скрыть код';
+  };
+  card.querySelector('[data-act="down"]').onclick = () => downloadText(code.name, code.text);
+  bubble.appendChild(card);
+}
+
+function downloadText(name, text, type){
   if (NATIVE && NATIVE.saveFile){
     try{
-      const b64 = btoa(unescape(encodeURIComponent(lastHtml)));
-      const where = NATIVE.saveFile('kroha-site.html', b64);
+      const where = NATIVE.saveFile(name, btoa(unescape(encodeURIComponent(text))), type || 'text/plain');
       toast(where ? 'Сохранено: ' + where : 'Не смог сохранить файл');
       return;
     }catch(e){ /* падаем в обычное скачивание */ }
   }
-  a.href = URL.createObjectURL(new Blob([lastHtml], {type: 'text/html'}));
-  a.download = 'index.html';
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([text], {type: (type || 'text/plain') + ';charset=utf-8'}));
+  a.download = name;
   document.body.appendChild(a); a.click(); a.remove();
+}
+
+function downloadHtml(){
+  if (!lastHtml) return;
+  downloadText('index.html', lastHtml, 'text/html');
 }
 document.addEventListener('click', e => {
   const a = e.target.closest('a[data-site]');
@@ -254,8 +278,8 @@ HOME = pathlib.Path("/home/pyodide/.kroha")
 HOME.mkdir(parents=True, exist_ok=True)
 _agent = Agent(HOME)
 
-def _result(answer, intent, html=""):
-    return json.dumps({"answer": answer, "intent": intent, "html": html,
+def _result(answer, intent, html="", code=None):
+    return json.dumps({"answer": answer, "intent": intent, "html": html, "code": code,
                        "docs": len(_agent.bank)}, ensure_ascii=False)
 
 def _page_html():
@@ -296,7 +320,9 @@ def bootstrap():
 
 def chat(message):
     res = _agent.respond(message)
-    return _result(res["answer"], res["intent"], _page_html())
+    code = res.get("code")
+    # код и сайт в одном ответе не показываем: карточка кода важнее старой страницы
+    return _result(res["answer"], res["intent"], "" if code else _page_html(), code)
 
 MAX_CHUNKS = 120   # телефон не резиновый: длинную статью берём порциями
 
@@ -478,6 +504,7 @@ async function send(text){
     }
     const d = JSON.parse(api.chat(text));
     const bubble = addBot(d.answer, d.intent);
+    if (d.code) addCodeCard(bubble, d.code);
     if (d.html){
       addSiteCard(bubble, d.html);
       showSite(d.html);

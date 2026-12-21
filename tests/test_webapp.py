@@ -57,6 +57,19 @@ def test_chat_builds_site_and_returns_html(browser):
     assert "сайт" in result["answer"].lower()
 
 
+def test_chat_returns_code_for_browser_card(browser):
+    """Код должен приезжать в ответе: в браузере его проверяет compile, а скачивает карточка."""
+    ns, root = browser
+    ns["bootstrap"]()
+    result = json.loads(ns["chat"]("напиши код для отчёта по csv"))
+
+    assert result["intent"] == "make_code"
+    assert result["code"]["name"] == "report.py"
+    assert "argparse" in result["code"]["text"]
+    assert result["html"] == ""  # код и сайт в одном ответе не смешиваем
+    assert (root / ".kroha" / "projects").exists()
+
+
 def test_learned_link_survives_reload(browser):
     ns, _ = browser
     ns["bootstrap"]()
