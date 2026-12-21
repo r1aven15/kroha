@@ -8,10 +8,11 @@
 ## Команды
 
 ```bash
-python -m pytest tests -q            # тесты (7 штук, ~0.5 с)
+python -m pytest tests -q            # тесты (57 штук, ~17 с)
 python -m kroha.cli demo             # сквозная демонстрация на data/*.txt
 python bench.py --docs 3000          # замеры памяти и задержки
 python -m kroha.server               # веб-чат на :12000
+python tools/build_pages.py          # сборка Pages: docs/ (приложение, корпус, PWA)
 python -m kroha.cli --home .kroha chat        # диалог в терминале
 python -m kroha.cli --home .kroha ask "вопрос"
 python -m kroha.cli --home .kroha teach "фраза" intent   # дообучить классификатор
@@ -63,3 +64,20 @@ python -m kroha.cli --home .kroha teach "фраза" intent   # дообучит
   поиск по индексу 0.45 мс, hit@1 44/50.
 - Если цифры в `README.md` и `ARCHITECTURE.md` расходятся с реальными — обновлять документы,
   а не подгонять замеры.
+
+## Браузерная версия (PWA)
+
+- `web/app.html` — единственный источник страницы; `docs/` генерируется
+  `tools/build_pages.py`, руками там ничего не править.
+- Код из блока `INIT` исполняется в Pyodide, корень файловой системы — `/home/pyodide`.
+  Проверять его без браузера умеет `tests/test_webapp.py`: вытаскивает `INIT`,
+  подменяет корень на временный каталог и прогоняет обучение/сохранение/восстановление.
+- **Состояние в IndexedDB кладём только строкой (base64).** `save_state()` возвращает
+  `bytes`, а в JS это `PyProxy`: `IndexedDB` такой объект не принимает, исключение
+  глотает `catch`, и память молча пропадает после перезагрузки. Уже наступали.
+- В функциях `INIT` объявление `global _agent` обязано стоять до первого использования
+  переменной, иначе `SyntaxError` на старте (Pyodide падает целиком).
+- Чтение ссылок в браузере идёт через `r.jina.ai`: прямой `fetch` на чужой сайт браузер
+  не пропустит (CORS), у публичного allorigins/codetabs бывают 5xx.
+- Service worker отдаёт навигацию только из сети — иначе «Обновить» показывает старую
+  версию; `*.py`, `*.txt`, `version.json`, `manifest.json` тоже всегда из сети.
