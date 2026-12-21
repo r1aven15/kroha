@@ -298,20 +298,25 @@ def chat(message):
     res = _agent.respond(message)
     return _result(res["answer"], res["intent"], _page_html())
 
-def learn_url_text(url, title, text):
+MAX_CHUNKS = 120   # телефон не резиновый: длинную статью берём порциями
+
+def _learn_chunks(source, title, text):
     chunks = kfetch.split_passages(text) or [text]
-    for chunk in chunks:
-        _agent.learn(chunk, source=url, title=title or url)
+    taken = chunks[:MAX_CHUNKS]
+    for chunk in taken:
+        _agent.learn(chunk, source=source, title=title)
     _agent.train()
-    return _result(f"Прочитал «{title or url}»: {len(chunks)} фрагментов. "
+    tail = f" (взял первые {len(taken)} из {len(chunks)})" if len(chunks) > len(taken) else ""
+    return len(taken), tail
+
+def learn_url_text(url, title, text):
+    count, tail = _learn_chunks(url, title or url, text)
+    return _result(f"Прочитал «{title or url}»: {count} фрагментов{tail}. "
                    f"В памяти теперь {len(_agent.bank)} документов.", "learn_url", _page_html())
 
 def learn_doc(name, text):
-    chunks = kfetch.split_passages(text) or [text]
-    for chunk in chunks:
-        _agent.learn(chunk, source="file:" + name, title=name)
-    _agent.train()
-    return _result(f"Прочитал «{name}»: {len(chunks)} фрагментов. "
+    count, tail = _learn_chunks("file:" + name, name, text)
+    return _result(f"Прочитал «{name}»: {count} фрагментов{tail}. "
                    f"В памяти теперь {len(_agent.bank)} документов.", "learn_file", _page_html())
 
 def sources():

@@ -145,3 +145,15 @@ def test_page_offers_files_and_native_bridge():
     assert "learnDoc" in html, "кнопка «файл» должна звать learn_doc"
     assert "KrohaNative" in html, "в APK ссылки читаются через мост"
     assert "readLink(" in html and "READERS" in html, "нужна цепочка читалок"
+
+
+def test_native_bridge_contract_matches_android_sources():
+    """Страница и APK должны звать одни и те же имена — иначе мост молчит."""
+    html = APP.read_text(encoding="utf-8")
+    java = (ROOT / "android" / "src" / "ru" / "kroha" / "app" / "NativeBridge.java").read_text(encoding="utf-8")
+    activity = (ROOT / "android" / "src" / "ru" / "kroha" / "app" / "MainActivity.java").read_text(encoding="utf-8")
+    bridge = re.search(r'addJavascriptInterface\([^,]+,\s*"(\w+)"\)', activity)
+    assert bridge, "мост не зарегистрирован в MainActivity"
+    assert f'window.{bridge.group(1)}' in html, "страница ждёт другое имя моста"
+    for method in re.findall(r"NATIVE\.(\w+)\(", html):
+        assert f"public String {method}(" in java or f"public boolean {method}(" in java, method
