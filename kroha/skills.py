@@ -17,6 +17,21 @@ from . import recipes, site
 URL_RE = re.compile(r"https?://[^\s<>\"'«»]+")
 _SUMMARY_HINT = re.compile(r"(кратко|коротко|о ч[её]м|суммир|перескаж|что (?:там|внутри)|тезис)", re.I)
 
+# «сделай сайт», «собери лендинг для пекарни», «нужен сайт про кофе», «как сверстать страницу»
+_SITE_WORD = r"(?:сайт\w*|лендинг\w*|страниц\w*|визитк\w*|портфолио|одностраничник\w*)"
+_SITE_VERB = re.compile(
+    r"(созда|сдела|сгенерир|сверста|построй|нарису|напиш|собер|собра|замут|запил|"
+    r"хочу|нуж[её]н|нужн|требует|давай|дай|как|помоги)",
+    re.I,
+)
+_REVISE_HINT = re.compile(
+    r"(это не так|не так|исправ|поправ|передел|поменя|"
+    r"сделай (?:его |ее |кнопк|фон|текст|заголов|акцент|цвет)|акцент\w*|"
+    r"добавь раздел|убери раздел|заголов|крупнее|мельче|светл\w* тем|темн\w* тем|"
+    r"кнопк\w*|цвет\w*|фон\w*|шрифт\w*)",
+    re.I,
+)
+
 NUM_WORDS = {
     "ноль": 0, "один": 1, "одна": 1, "два": 2, "две": 2, "три": 3, "четыре": 4, "пять": 5,
     "шесть": 6, "семь": 7, "восемь": 8, "девять": 9, "десять": 10, "двадцать": 20,
@@ -143,20 +158,11 @@ class Skills:
         if re.search(r"(какое сегодня число|какая (сегодня )?дата|какой сегодня день|какое число)", low):
             return [("date", {})]
 
-        m = re.search(
-            r"(?:созда|сдела|сгенерир|сверста|построй|нарису)\w*\s+(?:мне\s+)?"
-            r"(?:сайт|лендинг|страниц\w*|визитк\w*)\s*(.*)$",
-            low,
-        )
-        if m:
-            return [("make_site", {"topic": m.group(1).strip(" .")})]
+        m = re.search(_SITE_WORD + r"\s*(.*)$", low)
+        if m and _SITE_VERB.search(low):
+            return self._site_plan(m.group(1))
 
-        if self.agent.current_project() and re.search(
-            r"(это не так|не так|исправ|поправ|передел|поменя|"
-            r"сделай (?:его |ее |кнопк|фон|текст|заголов|акцент|цвет)|акцент\w*|"
-            r"добавь раздел|убери раздел|заголов|крупнее|мельче|светл\w* тем|темн\w* тем)",
-            low,
-        ):
+        if self.agent.current_project() and _REVISE_HINT.search(low):
             return [("revise_site", {"feedback": text})]
 
         m = re.match(r"^(?:запомни|запиши|сохрани|отметь|добавь в заметки)[,:]?\s*(?:что\s+)?(.+)$", text, re.I)
@@ -178,7 +184,22 @@ class Skills:
         if m:
             return [("summarize", {"query": m.group(1).strip()})]
 
+        # голая ссылка без «прочитай» — всё равно читаем, человек её за этим и прислал
+        if url:
+            return [("learn_url", {"url": url.group(0)})]
+
         return []
+
+    def _site_plan(self, tail: str) -> list[tuple[str, dict]]:
+        """«сайт для кофейни, потом сделай кнопку красной» → сборка + правка."""
+        chunks = [c.strip(" .!?") for c in re.split(r"[,;]|\s+(?:потом|затем|после этого)\s+", tail)]
+        chunks = [c for c in chunks if c]
+        topic = chunks[0] if chunks else ""
+        steps: list[tuple[str, dict]] = [("make_site", {"topic": topic})]
+        for extra in chunks[1:]:
+            if _REVISE_HINT.search(extra):
+                steps.append(("revise_site", {"feedback": extra}))
+        return steps
 
     def run(self, name: str, slots: dict, allow_network: bool = True) -> SkillResult:
         handler = self.registry.get(name)
@@ -277,7 +298,7 @@ class Skills:
         elif tail:
             title = "Сайт: " + tail
         else:
-            title = recipe.title if recipe and recipe.title else "Моя страница"
+            title = "Моя страница"
         project = site.SiteProject(self.agent.projects, site.slugify(tail or title))
         project.prefs.update(self.agent.load_prefs())
         if recipe:

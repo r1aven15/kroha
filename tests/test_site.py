@@ -192,3 +192,44 @@ def test_render_keeps_contrast_for_light_and_dark():
     project.prefs["button"] = "#1e293b"
     dark = project.render()
     assert "--btn-fg:#ffffff" in dark  # светлый текст на тёмной кнопке
+
+
+@pytest.mark.parametrize(
+    "phrase",
+    [
+        "сделай сайт",
+        "собери сайт для пекарни",
+        "напиши сайт",
+        "нужен сайт для студии",
+        "хочу сайт про кофе",
+        "как собрать сайт",
+        "свёрстай страницу для мастера",
+    ],
+)
+def test_any_site_phrasing_builds_a_page(agent, phrase):
+    """Просьбу «сделай сайт» нельзя удовлетворять инструкцией — нужен файл."""
+    result = agent.respond(phrase)
+    assert result["intent"] == "make_site", result["answer"]
+    slug = agent.current_project()
+    assert slug and (agent.projects / slug / "index.html").exists()
+    assert "<html" in (agent.projects / slug / "index.html").read_text(encoding="utf-8")
+
+
+def test_site_phrase_with_follow_up_revision(agent):
+    """Одна фраза — два действия: собрать и сразу поправить."""
+    result = agent.respond("создай сайт для кофейни, потом сделай кнопку красной")
+    assert "Готово" in result["answer"] and "Поправил" in result["answer"]
+    slug = agent.current_project()
+    assert slug == "dlya-kofeyni"
+    page = (agent.projects / slug / "index.html").read_text(encoding="utf-8")
+    assert "#e5484d" in page
+
+
+def test_bare_link_is_read_without_the_word_read(agent):
+    plan = agent.skills.plan("https://example.com/article")
+    assert plan == [("learn_url", {"url": "https://example.com/article"})]
+
+
+def test_question_about_landing_is_not_a_build_request(agent):
+    names = [name for name, _ in agent.skills.plan("что такое лендинг")]
+    assert "make_site" not in names

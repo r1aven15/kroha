@@ -30,6 +30,7 @@
   header h1{font-size:17px;margin:0;letter-spacing:-.01em}
   header .sub{color:var(--muted);font-size:12px}
   header .grow{flex:1}
+  header a{color:#8b98a9;font-size:13px;text-decoration:none;padding:6px 4px}
   header button{
     background:transparent;border:1px solid var(--line);color:var(--fg);
     padding:8px 12px;border-radius:10px;font-size:13px;cursor:pointer;min-height:38px;
@@ -99,11 +100,17 @@
   <span class="grow"></span>
   <label><input type="checkbox" id="readlinks" checked> читать ссылки</label>
   <button id="openSiteBtn" style="display:none">Открыть сайт</button>
+  <a id="apkLink" href="kroha.apk" download title="Приложение для Android">APK</a>
   <button id="updateBtn">Обновить</button>
 </header>
 
 <div id="log"></div>
-<form id="f"><input id="q" placeholder="создай сайт для кофейни" autocomplete="off"><button id="go">Отправить</button></form>
+<form id="f">
+  <button id="fileBtn" type="button" title="Прочитать файл: txt, md, csv, json">файл</button>
+  <input id="fileInput" type="file" accept=".txt,.md,.markdown,.csv,.json,.log,.py,.html,text/*" multiple hidden>
+  <input id="q" placeholder="создай сайт для кофейни или пришли ссылку" autocomplete="off">
+  <button id="go">Отправить</button>
+</form>
 
 <div id="boot">
   <div class="bar"><i id="prog"></i></div>
@@ -188,6 +195,14 @@ function addSiteCard(bubble, html){
 function downloadHtml(){
   if (!lastHtml) return;
   const a = document.createElement('a');
+  if (NATIVE && NATIVE.saveFile){
+    try{
+      const b64 = btoa(unescape(encodeURIComponent(lastHtml)));
+      const where = NATIVE.saveFile('kroha-site.html', b64);
+      toast(where ? 'Сохранено: ' + where : 'Не смог сохранить файл');
+      return;
+    }catch(e){ /* падаем в обычное скачивание */ }
+  }
   a.href = URL.createObjectURL(new Blob([lastHtml], {type: 'text/html'}));
   a.download = 'index.html';
   document.body.appendChild(a); a.click(); a.remove();
@@ -291,6 +306,14 @@ def learn_url_text(url, title, text):
     return _result(f"Прочитал «{title or url}»: {len(chunks)} фрагментов. "
                    f"В памяти теперь {len(_agent.bank)} документов.", "learn_url", _page_html())
 
+def learn_doc(name, text):
+    chunks = kfetch.split_passages(text) or [text]
+    for chunk in chunks:
+        _agent.learn(chunk, source="file:" + name, title=name)
+    _agent.train()
+    return _result(f"Прочитал «{name}»: {len(chunks)} фрагментов. "
+                   f"В памяти теперь {len(_agent.bank)} документов.", "learn_file", _page_html())
+
 def sources():
     seen = {}
     for meta in _agent.bank.meta:
@@ -329,6 +352,7 @@ async function bootApp(){
     await py.runPythonAsync(INIT);
     api.chat = py.globals.get('chat');
     api.learn = py.globals.get('learn_url_text');
+    api.learnDoc = py.globals.get('learn_doc');
     api.save = py.globals.get('save_state');
     api.restore = py.globals.get('restore_state');
     api.bootstrap = py.globals.get('bootstrap');
@@ -369,16 +393,56 @@ async function persist(){
   refreshMem();
 }
 
-/* ---------- ссылки: браузер не пускает на чужие сайты, читаем через читалку ---------- */
-const READER = 'https://r.jina.ai/';
-async function readViaProxy(url){
-  const res = await fetch(READER + url, {headers: {'Accept': 'text/plain'}});
-  if (!res.ok) throw new Error('читалка ответила ' + res.status + ' (лимит?)');
-  const raw = await res.text();
+/* ---------- ссылки ----------
+   Браузер не пускает на чужой сайт (CORS), поэтому идём по цепочке:
+   мост приложения (в APK сети нет ограничений) → публичные читалки. */
+const NATIVE = (window.KrohaNative && window.KrohaNative.available) ? window.KrohaNative : null;
+const READERS = [
+  u => 'https://r.jina.ai/' + u,
+  u => 'https://api.codetabs.com/v1/proxy?quest=' + encodeURIComponent(u),
+  u => 'https://api.allorigins.win/raw?url=' + encodeURIComponent(u),
+  u => 'https://corsproxy.io/?url=' + encodeURIComponent(u),
+];
+
+function withTimeout(promise, ms, label){
+  return Promise.race([promise, new Promise((_, rej) => setTimeout(() => rej(new Error(label + ': нет ответа за ' + Math.round(ms/1000) + ' с')), ms))]);
+}
+
+function htmlToText(raw){
+  const doc = new DOMParser().parseFromString(raw, 'text/html');
+  doc.querySelectorAll('script,style,nav,footer,header,aside,noscript').forEach(n => n.remove());
+  const title = (doc.querySelector('title')?.textContent || '').trim();
+  const body = (doc.body?.innerText || doc.body?.textContent || '').replace(/[ \t]+/g, ' ').replace(/\n{3,}/g, '\n\n').trim();
+  return {title, body};
+}
+
+function parsePage(raw, url){
+  if (/^\s*</.test(raw) && /<html|<body|<p[\s>]/i.test(raw)) return htmlToText(raw);
   const titleMatch = raw.match(/^Title:\s*(.+)$/m);
   const cut = raw.indexOf('Markdown Content:');
-  const body = cut >= 0 ? raw.slice(cut + 'Markdown Content:'.length) : raw;
-  return {title: (titleMatch ? titleMatch[1] : url).trim(), body: body.trim()};
+  const body = (cut >= 0 ? raw.slice(cut + 'Markdown Content:'.length) : raw).trim();
+  return {title: (titleMatch ? titleMatch[1] : url).trim(), body};
+}
+
+async function readLink(url){
+  const errors = [];
+  if (NATIVE){
+    try{
+      const raw = await withTimeout(Promise.resolve(NATIVE.fetchText(url)), 30000, 'приложение');
+      if (raw && raw.length > 40) return parsePage(raw, url);
+      errors.push('приложение: пусто');
+    }catch(e){ errors.push('приложение: ' + e.message); }
+  }
+  for (const make of READERS){
+    try{
+      const res = await withTimeout(fetch(make(url), {headers: {'Accept': 'text/plain'}}), 20000, 'читалка');
+      if (!res.ok) throw new Error('ответ ' + res.status);
+      const raw = await res.text();
+      if (!raw || raw.length < 40) throw new Error('пустой ответ');
+      return parsePage(raw, url);
+    }catch(e){ errors.push(e.message); }
+  }
+  throw new Error(errors.join('; '));
 }
 const URL_RE = /https?:\/\/[^\s<>"']+/g;
 
@@ -392,17 +456,19 @@ async function send(text){
       for (const url of urls){
         addNote('Читаю ' + url + ' …');
         try{
-          const {title, body} = await readViaProxy(url);
+          const {title, body} = await readLink(url);
+          if (!body || body.length < 40) throw new Error('на странице нет текста (нужен вход или мешает защита)');
           const r = JSON.parse(api.learn(url, title, body));
           addBot(r.answer, 'learn_url');
           await persist();
         }catch(err){
           addBot('Не смог прочитать ссылку: ' + String(err.message || err) +
-            '\n\nБывает лимит у читалки — попробуй через минуту или вставь текст статьи сообщением.');
+            '\n\nЧто делать: нажми «файл» и пришли сохранённую страницу (.txt/.md) — ' +
+            'прочитаю её так же, как ссылку.');
         }
       }
       const rest = text.replace(URL_RE, ' ').replace(/\s+/g, ' ').trim();
-      if (!rest || /^(прочитай|прочти|запомни|изучи|открой)$/i.test(rest)) return;
+      if (!rest || /^(прочитай|прочти|запомни|изучи|открой|вот|ссылка)$/i.test(rest)) return;
       text = rest;
     }
     const d = JSON.parse(api.chat(text));
@@ -420,6 +486,42 @@ async function send(text){
 }
 
 $('f').addEventListener('submit', e => { e.preventDefault(); send(q.value); });
+
+/* ---------- файлы: txt, md, csv, json — читаем и запоминаем ---------- */
+const MAX_FILE = 4 * 1024 * 1024;
+
+async function uploadFiles(files){
+  for (const file of files){
+    addMe('файл: ' + file.name);
+    if (file.size > MAX_FILE){
+      addBot('«' + file.name + '» весит больше 4 МБ — раздели на части и пришли по очереди.');
+      continue;
+    }
+    try{
+      const text = await file.text();
+      if (!text.trim()){
+        addBot('«' + file.name + '» пустой или это не текст.');
+        continue;
+      }
+      addNote('Читаю файл «' + file.name + '» …');
+      const r = JSON.parse(api.learnDoc(file.name, text));
+      addBot(r.answer, 'learn_file');
+      await persist();
+    }catch(err){
+      addBot('Не смог прочитать «' + file.name + '»: ' + String(err.message || err));
+    }
+  }
+}
+
+$('fileBtn').onclick = () => $('fileInput').click();
+$('fileInput').onchange = e => { uploadFiles([...e.target.files]); e.target.value = ''; };
+document.addEventListener('dragover', e => { e.preventDefault(); });
+document.addEventListener('drop', e => {
+  if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length){
+    e.preventDefault();
+    uploadFiles([...e.dataTransfer.files]);
+  }
+});
 
 /* ---------- обновление приложения ---------- */
 $('updateBtn').onclick = async () => {

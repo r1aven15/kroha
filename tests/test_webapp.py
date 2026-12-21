@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import re
 import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -91,6 +92,23 @@ def test_learned_link_survives_reload(browser):
     assert sources.get("https://example.com/coffee") == "Как открыть кофейню"
 
 
+def test_uploaded_markdown_is_learned(browser):
+    ns, _ = browser
+    ns["bootstrap"]()
+    before = json.loads(ns["memory_info"]())["docs"]
+    text = (
+        "# Пекарня с нуля\n\n"
+        "1. Выберите помещение с отдельным входом и вентиляцией.\n"
+        "2. Купите печь и тестомес, проверьте электрику.\n"
+        "3. Наймите пекаря и договоритесь о ночных сменах.\n"
+    )
+    result = json.loads(ns["learn_doc"]("пекарня.md", text))
+    assert result["intent"] == "learn_file"
+    assert "пекарня.md" in result["answer"]
+    assert json.loads(ns["memory_info"]())["docs"] > before
+    assert "file:пекарня.md" in json.loads(ns["sources"]())
+
+
 def test_state_zip_contains_bank_and_projects(browser):
     ns, root = browser
     ns["bootstrap"]()
@@ -105,3 +123,25 @@ def test_state_zip_contains_bank_and_projects(browser):
         names = archive.namelist()
     assert any(name.startswith(".kroha/bank/") for name in names)
     assert any("/index.html" in name for name in names)
+
+
+def test_inline_js_is_syntactically_valid(tmp_path):
+    """Одна опечатка в скрипте — и страница не запускается вовсе."""
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node не установлен")
+    html = APP.read_text(encoding="utf-8")
+    blocks = re.findall(r"<script(?![^>]*src=)[^>]*>(.*?)</script>", html, re.S)
+    assert blocks, "в странице нет встроенного скрипта"
+    script = tmp_path / "inline.js"
+    script.write_text(blocks[-1], encoding="utf-8")
+    done = subprocess.run([node, "--check", str(script)], capture_output=True, text=True)
+    assert done.returncode == 0, done.stderr
+
+
+def test_page_offers_files_and_native_bridge():
+    html = APP.read_text(encoding="utf-8")
+    assert 'id="fileInput"' in html and 'accept=".txt,.md' in html
+    assert "learnDoc" in html, "кнопка «файл» должна звать learn_doc"
+    assert "KrohaNative" in html, "в APK ссылки читаются через мост"
+    assert "readLink(" in html and "READERS" in html, "нужна цепочка читалок"

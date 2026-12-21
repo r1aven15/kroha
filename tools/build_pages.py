@@ -145,6 +145,10 @@ def main() -> None:
     _png(192, DOCS / "icon-192.png")
     _png(512, DOCS / "icon-512.png")
 
+    apk = ROOT / "build" / "kroha.apk"
+    if apk.exists():
+        shutil.copy2(apk, DOCS / "kroha.apk")
+
     version = {"ts": str(int(time.time())), "commit": _commit(), "built": time.strftime("%Y-%m-%d %H:%M")}
     (DOCS / "version.json").write_text(json.dumps(version, ensure_ascii=False, indent=2), encoding="utf-8")
     print(f"docs/: {len(files)} исходников, сборка {version['built']} ({version['commit']})")
