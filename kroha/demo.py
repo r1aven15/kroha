@@ -45,18 +45,35 @@ def run_demo(agent: Agent, urls: list[str] | None = None) -> None:
         print(f"  Ответ:  {result['answer'][:300]}")
         print(f"  ({result['confidence']}, {result['latency_ms']} мс, {', '.join(result['sources'])[:70]})")
 
-    _rule("4. Что реально лежит в памяти: коды и их расшифровка")
+    _rule("4. Диалог и навыки: агент, а не поиск")
+    for message in (
+        "привет",
+        "что ты умеешь",
+        "сколько будет 17 процентов от 300",
+        "запомни, что забрать посылку в 18:00",
+        "что ты помнишь",
+        "напомни через 0 секунд полить цветы",
+        "привет",
+        "когда я скажу устал, отвечай отдохни",
+        "устал",
+    ):
+        result = agent.respond(message)
+        print(f"\n  ты:    {message}")
+        print(f"  кроха: {result['answer'][:260]}")
+        print(f"         [{result['intent']} · {result['latency_ms']} мс · {' → '.join(result['trace'])}]")
+
+    _rule("5. Что реально лежит в памяти: коды и их расшифровка")
     code = agent.bank.codes[0]
     print(f"  код документа: {code.tobytes().hex()}")
     print(f"  как числа:     {code.tolist()[:16]}")
     print(f"  расшифровка:   {agent.sketch(code)[:200]}")
 
-    _rule("5. Своя языковая модель (триграммы, обучена здесь же)")
+    _rule("6. Своя языковая модель (триграммы, обучена здесь же)")
     rng = random.Random(7)
     print(f"  продолжение фразы: {agent.lm.generate('квантование памяти', 12, rng)}")
     print(f"  размер модели: {(agent.home / 'lm.pkl').stat().st_size / 1024:.1f} КБ")
 
-    _rule("6. Режим «только коды»: тексты удаляем, остаются 16 байт на документ")
+    _rule("7. Режим «только коды»: тексты удаляем, остаются 16 байт на документ")
     freed = agent.drop_payload()
     print(f"  освобождено: {freed} байт, на диске осталось {agent.stats()['total_kb']} КБ")
     result = agent.ask("какая максимальная глубина Байкала", allow_network=False)

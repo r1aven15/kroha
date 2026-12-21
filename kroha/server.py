@@ -1,4 +1,4 @@
-"""Tiny web UI for the agent: python -m kroha.server (default port 12000)."""
+"""Веб-чат с агентом: python -m kroha.server (порт 12000 по умолчанию)."""
 
 from __future__ import annotations
 
@@ -15,56 +15,73 @@ AGENT: Agent | None = None
 PAGE = """<!doctype html>
 <html lang="ru"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Кроха — свой ИИ на 16 байтах</title>
+<title>Кроха — свой агент на устройстве</title>
 <style>
-:root{--bg:#0d1117;--fg:#e6edf3;--dim:#8b949e;--acc:#7ee787;--card:#161b22;--line:#30363d}
+:root{--bg:#0d1117;--fg:#e6edf3;--dim:#8b949e;--acc:#7ee787;--card:#161b22;--line:#30363d;--me:#1f6feb}
 *{box-sizing:border-box}
-body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.6 ui-sans-serif,system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
-main{max-width:760px;margin:0 auto;padding:32px 20px 80px}
-h1{font-size:26px;margin:0 0 4px}
-p.sub{color:var(--dim);margin:0 0 28px;font-size:14px}
-.bar{display:flex;gap:10px}
-input,button{font:inherit;border-radius:10px;border:1px solid var(--line)}
-input{flex:1;background:var(--card);color:var(--fg);padding:12px 14px;outline:none}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.6 ui-sans-serif,system-ui,-apple-system,Segoe UI,Roboto,sans-serif;display:flex;flex-direction:column}
+header{padding:18px 20px 10px;max-width:780px;width:100%;margin:0 auto}
+h1{font-size:24px;margin:0 0 2px}
+p.sub{color:var(--dim);margin:0;font-size:13px}
+#log{flex:1;overflow-y:auto;padding:10px 20px 20px;max-width:780px;width:100%;margin:0 auto}
+.msg{display:flex;margin:10px 0}
+.msg .bubble{max-width:86%;padding:11px 15px;border-radius:14px;white-space:pre-wrap;word-break:break-word}
+.me{justify-content:flex-end}
+.me .bubble{background:var(--me);color:#fff;border-bottom-right-radius:4px}
+.bot .bubble{background:var(--card);border:1px solid var(--line);border-bottom-left-radius:4px}
+.meta{color:var(--dim);font-size:12px;margin-top:8px}
+.steps{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11px;color:var(--dim);margin-top:6px}
+.tag{display:inline-block;border:1px solid var(--line);border-radius:999px;padding:1px 9px;margin:4px 5px 0 0;font-size:11px;color:var(--dim)}
+.sketch{font-family:ui-monospace,Menlo,monospace;font-size:11px;color:var(--acc);margin-top:6px;word-break:break-word}
+form{position:sticky;bottom:0;background:var(--bg);border-top:1px solid var(--line);padding:12px 20px;width:100%}
+.bar{display:flex;gap:10px;max-width:780px;margin:0 auto}
+input{flex:1;background:var(--card);color:var(--fg);border:1px solid var(--line);border-radius:10px;padding:12px 14px;font:inherit;outline:none}
 input:focus{border-color:var(--acc)}
-button{background:var(--acc);color:#06210c;font-weight:600;padding:12px 18px;border:none;cursor:pointer}
+button{background:var(--acc);color:#06210c;font-weight:600;border:none;border-radius:10px;padding:12px 18px;font:inherit;cursor:pointer}
 button:disabled{opacity:.5;cursor:default}
-.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:18px;margin-top:18px}
-.answer{font-size:17px;white-space:pre-wrap}
-.meta{color:var(--dim);font-size:13px;margin-top:12px}
-.sketch{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px;color:var(--acc);word-break:break-word}
-.tag{display:inline-block;border:1px solid var(--line);border-radius:999px;padding:2px 10px;margin:4px 6px 0 0;font-size:12px;color:var(--dim)}
-h2{font-size:13px;letter-spacing:.08em;text-transform:uppercase;color:var(--dim);margin:0 0 10px}
-</style></head><body><main>
-<h1>Кроха</h1>
-<p class="sub">Свой ИИ-агент. Никаких чужих моделей. Память — 16 байт на документ.</p>
-<div class="bar"><input id="q" placeholder="Спроси о Байкале, кофеине, квантовой связи…" autofocus><button id="go">Спросить</button></div>
-<div id="out"></div>
-<div class="card"><h2>Память агента</h2><div id="stats" class="meta">…</div></div>
+.hint{color:var(--dim);font-size:12px;margin:8px auto 0;max-width:780px}
+</style></head><body>
+<header>
+  <h1>Кроха</h1>
+  <p class="sub">Свой агент: диалог, навыки и память по 16 байт на документ. Никаких чужих моделей.</p>
+</header>
+<div id="log"></div>
+<form id="f"><div class="bar">
+  <input id="q" placeholder="привет · что ты умеешь · сколько будет 17% от 300" autocomplete="off" autofocus>
+  <button id="go">Отправить</button>
+</div><div class="hint" id="stats"></div></form>
 <script>
-const out=document.getElementById('out'), stats=document.getElementById('stats');
-const go=document.getElementById('go'), q=document.getElementById('q');
-async function ask(){
-  const text=q.value.trim(); if(!text) return;
-  go.disabled=true; out.innerHTML='<div class="card"><span class="meta">ищу в 16-байтных кодах…</span></div>';
-  try{
-    const r=await fetch('/api/ask',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({q:text})});
-    const d=await r.json();
-    const sources=(d.sources||[]).map(s=>`<span class="tag">${s.replace(/^https?:\\/\\//,'').slice(0,48)}</span>`).join('');
-    const sketch=d.docs&&d.docs[0]?d.docs[0].sketch:'';
-    out.innerHTML=`<div class="card"><div class="answer">${d.answer}</div>
-      <div class="meta">уверенность ${d.confidence} · ${d.latency_ms} мс · ${d.used_internet?'текст подтянут из сети':'из локальной памяти'}</div>
-      <div>${sources}</div>
-      <div class="meta">код документа расшифрован как:</div>
-      <div class="sketch">${sketch}</div></div>`;
-  }catch(e){ out.innerHTML='<div class="card">Ошибка: '+e+'</div>'; }
-  go.disabled=false;
+const log=document.getElementById('log'), q=document.getElementById('q'), go=document.getElementById('go');
+function add(cls, html){
+  const row=document.createElement('div'); row.className='msg '+cls;
+  const b=document.createElement('div'); b.className='bubble'; b.innerHTML=html;
+  row.appendChild(b); log.appendChild(row); log.scrollTop=log.scrollHeight; return b;
 }
-go.onclick=ask; q.onkeydown=e=>{if(e.key==='Enter')ask();};
+const esc=s=>s.replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
+async function send(text){
+  add('me', esc(text));
+  go.disabled=true;
+  try{
+    const r=await fetch('/api/chat',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({message:text})});
+    const d=await r.json();
+    const tags=(d.sources||[]).map(s=>`<span class="tag">${esc(s.replace(/^https?:\\/\\//,'').slice(0,42))}</span>`).join('');
+    const sketch=(d.docs&&d.docs[0])?`<div class="sketch">код расшифрован как: ${esc(d.docs[0].sketch)}</div>`:'';
+    add('bot', `${esc(d.answer)}<div class="meta">${d.intent} · ${d.latency_ms} мс${d.used_internet?' · текст из сети':''}</div>`
+      + (tags?`<div>${tags}</div>`:'') + sketch
+      + `<div class="steps">шаги: ${esc((d.trace||[]).join(' → '))}</div>`);
+  }catch(e){ add('bot','Ошибка: '+esc(String(e))); }
+  go.disabled=false; q.focus();
+}
+document.getElementById('f').onsubmit=e=>{
+  e.preventDefault(); const t=q.value.trim(); if(!t) return; q.value=''; send(t);
+};
 fetch('/api/stats').then(r=>r.json()).then(s=>{
-  stats.textContent=`документов ${s.docs} · индекс ${(s.index_bytes/1024).toFixed(1)} КБ (${s.bytes_per_doc_index} Б/док) · всего ${s.total_kb} КБ`;
+  document.getElementById('stats').textContent =
+    `документов ${s.docs} · индекс ${(s.index_bytes/1024).toFixed(1)} КБ (${s.bytes_per_doc_index} Б/док) · всего ${s.total_kb} КБ`;
 });
-</script></main></body></html>"""
+add('bot','Привет! Я Кроха. Скажи «что ты умеешь» или просто задай вопрос по тому, что я прочитал.');
+</script></body></html>"""
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -86,25 +103,28 @@ class Handler(BaseHTTPRequestHandler):
             self._send(404, b"not found", "text/plain")
 
     def do_POST(self) -> None:
+        if self.path not in ("/api/chat", "/api/ask"):
+            self._send(404, b"not found", "text/plain")
+            return
         length = int(self.headers.get("Content-Length", 0))
         payload = json.loads(self.rfile.read(length) or b"{}")
-        if self.path == "/api/ask":
-            with LOCK:
-                result = AGENT.ask(payload.get("q", ""))
-            body = json.dumps(
-                {
-                    "answer": result["answer"],
-                    "confidence": result["confidence"],
-                    "latency_ms": result["latency_ms"],
-                    "sources": result["sources"],
-                    "used_internet": result["used_internet"],
-                    "docs": [{"sketch": d["sketch"], "source": d["source"]} for d in result["docs"][:1]],
-                },
-                ensure_ascii=False,
-            ).encode("utf-8")
-            self._send(200, body, "application/json; charset=utf-8")
-        else:
-            self._send(404, b"not found", "text/plain")
+        message = payload.get("message") or payload.get("q") or ""
+        with LOCK:
+            result = AGENT.respond(message)
+        body = json.dumps(
+            {
+                "answer": result["answer"],
+                "intent": result["intent"],
+                "confidence": result["confidence"],
+                "latency_ms": result["latency_ms"],
+                "sources": result["sources"],
+                "trace": result["trace"],
+                "used_internet": result["used_internet"],
+                "docs": result.get("docs", []),
+            },
+            ensure_ascii=False,
+        ).encode("utf-8")
+        self._send(200, body, "application/json; charset=utf-8")
 
     def log_message(self, fmt, *args):
         pass

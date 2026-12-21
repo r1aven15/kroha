@@ -12,22 +12,57 @@ from __future__ import annotations
 
 import json
 import re
+import shutil
 import time
 from collections import Counter, defaultdict
 from pathlib import Path
 
 import numpy as np
 
-from . import fetch
+from . import dialog, fetch
 from .brain import NGramLM
+from .intent import IntentModel
+from .llm import REASON_PROMPT, from_env
 from .hashing import DIM, bucket_of, content_tokens, embed, fit_idf
 from .memory import MemoryBank
 from .pq import PQ
+from .skills import Skills
 
 _SENT = re.compile(r"(?<=[.!?…])\s+")
 _TOPIC_WORD = re.compile(r"[0-9a-zа-яё]{4,}")
 TOP_TOKENS_PER_CELL = 8
 RERANK_DOCS = 8
+
+INTENT_SKILL = {
+    "time": "time",
+    "date": "date",
+    "stats": "stats",
+    "capabilities": "capabilities",
+    "note_list": "note_list",
+    "forget": "forget",
+}
+
+INTENT_HINTS = {
+    "calc": "Посчитать могу, но нужен пример числами: «сколько будет 17 процентов от 300».",
+    "note_add": "Записать могу. Скажи так: «запомни, что молоко закончилось».",
+    "remind": "Напомнить могу. Скажи так: «напомни через 10 минут позвонить маме».",
+    "learn_url": "Дай ссылку целиком: «прочитай https://…».",
+    "teach_rule": "Скажи так: «когда я скажу X, отвечай Y» — и я запомню.",
+}
+
+CHITCHAT = (
+    "Болтать я пока не умею — я не большая языковая модель. Зато ищу по своим текстам, "
+    "считаю, ставлю напоминания и запоминаю заметки. Скажи «что ты умеешь»."
+)
+FALLBACK = (
+    "Не понял запрос. Могу поискать в памяти, посчитать, запомнить заметку или поставить "
+    "напоминание. Скажи «что ты умеешь» — покажу список."
+)
+_RULE_RE = re.compile(
+    r"(?:когда|если|каждый раз когда)\s+я\s+(?:скажу|напишу|говорю)\s*[«\"']?(.+?)[»\"']?\s*[,;\-—]?\s*"
+    r"(?:отвечай|говори|пиши|ответь)\s*[«\"']?(.+)$",
+    re.I,
+)
 
 
 class Agent:
@@ -38,10 +73,12 @@ class Agent:
         m: int = 16,
         k: int = 256,
         keep_payload: bool = True,
+        llm=None,
     ):
         self.home = Path(home)
         self.home.mkdir(parents=True, exist_ok=True)
         self.dim, self.m, self.k = dim, m, k
+        self.keep_payload = keep_payload
         self.pq = PQ(dim=dim, m=m, k=k)
         self.lm = NGramLM()
         self.codebook: dict[str, dict[str, list[str]]] = {}
@@ -54,6 +91,11 @@ class Agent:
         self._pending_texts: list[str] = []
         self._page_cache: dict[str, str] = {}
         self._net_fetches = 0
+        self.intents = IntentModel(dim=dim).load(self.home)
+        self.rules: list[dict] = []
+        self.reminders: list[dict] = []
+        self.skills = Skills(self)
+        self.llm = llm or from_env()
         self._load_state()
 
     # ------------------------------------------------------------------ state
@@ -70,6 +112,16 @@ class Agent:
             self.vectors = np.load(self.home / "vectors.npy")
         if (self.home / "state.json").exists():
             self.fitted_docs = int(json.loads((self.home / "state.json").read_text())["fitted_docs"])
+        for name, attr in (("rules.json", "rules"), ("reminders.json", "reminders")):
+            path = self.home / name
+            if path.exists():
+                setattr(self, attr, json.loads(path.read_text(encoding="utf-8")))
+        if not self.intents.examples:
+            self.intents.load_builtin().fit()
+        elif self.intents.W is None:
+            self.intents.fit()
+        if self.intents.W is not None and not (self.home / "intents.npz").exists():
+            self.intents.save(self.home)
 
     @property
     def is_trained(self) -> bool:
@@ -80,13 +132,19 @@ class Agent:
         return embed(f"{title}. {text}" if title else text, self.dim, self.idf)
 
     # --------------------------------------------------------------- learning
-    def learn(self, text: str, source: str = "", title: str = "") -> None:
+    def learn(self, text: str, source: str = "", title: str = "", kind: str = "doc") -> None:
         text = text.strip()
-        if len(text) < 20:
+        if len(text) < (3 if kind == "note" else 20):
             return
         self._pending_texts.append(text)
         self._pending_meta.append(
-            {"source": source, "title": title, "chars": len(text), "ts": round(time.time(), 3)}
+            {
+                "source": source,
+                "title": title,
+                "kind": kind,
+                "chars": len(text),
+                "ts": round(time.time(), 3),
+            }
         )
 
     def learn_url(self, url: str, max_chunks: int = 60) -> int:
@@ -105,7 +163,7 @@ class Agent:
         return len(chunks)
 
     # --------------------------------------------------------------- training
-    def train(self) -> dict:
+    def train(self, refit: bool = True) -> dict:
         """Fit the codebooks and the language model on everything learned so far.
 
         The raw float vectors are kept in `vectors.npy` only while the text payload
@@ -125,9 +183,11 @@ class Agent:
 
             covers_bank = self.vectors is not None and len(self.vectors) == len(self.bank)
             all_vecs = np.vstack([self.vectors, new_vecs]) if covers_bank else new_vecs
-            refit = covers_bank and (not self.is_trained or len(all_vecs) >= 1.5 * self.fitted_docs)
+            need_refit = (
+                refit and covers_bank and (not self.is_trained or len(all_vecs) >= 1.5 * self.fitted_docs)
+            )
 
-            if refit:
+            if need_refit:
                 self.bank.append(self.pq.encode(new_vecs), self._pending_meta, self._pending_texts)
                 self.pq.fit(all_vecs)
                 self.bank.rewrite_codes(self.pq.encode(all_vecs))
@@ -219,7 +279,7 @@ class Agent:
             return {"answer": "Я ещё ничего не читал. Сначала обучи меня.", "sources": [], "docs": []}
 
         started = time.perf_counter()
-        self._net_fetches = 0
+        net_before = self._net_fetches
         qv = self.embed(question)
         q_tokens = content_tokens(question)
         pool = min(len(self.bank.codes), 256, max(32, int(0.1 * len(self.bank.codes))))
@@ -283,7 +343,7 @@ class Agent:
             ),
             "docs": ranked[:topn],
             "latency_ms": round((time.perf_counter() - started) * 1000, 2),
-            "used_internet": self._net_fetches > 0,
+            "used_internet": self._net_fetches > net_before,
         }
 
     def _coverage(self, q_tokens: list[str], sentence: str) -> float:
@@ -335,6 +395,178 @@ class Agent:
             scored.append((0.45 * sim + 0.45 * cover + 0.10 * fluency, sentence))
         scored.sort(reverse=True)
         return scored
+
+    # ------------------------------------------------------------- диалог/агент
+    def respond(self, message: str, allow_network: bool = True) -> dict:
+        """Единая точка входа: правило → болтовня → навыки → намерение → память.
+
+        Возвращает ответ вместе с трассировкой шагов — так видно, как агент
+        пришёл к ответу, а не только что он сказал.
+        """
+        started = time.perf_counter()
+        net_before = self._net_fetches
+        trace: list[str] = []
+        prefix = ""
+
+        due = self.pop_due_reminders()
+        if due:
+            prefix = "Напоминание: " + "; ".join(due) + "\n"
+            trace.append(f"сработали напоминания: {len(due)}")
+
+        taught = self._parse_rule(message)
+        if taught:
+            self.add_rule(*taught)
+            trace.append("записано новое правило")
+            return self._reply(
+                prefix + f"Запомнил: на «{taught[0]}» отвечаю «{taught[1]}».", "teach_rule", 1.0, trace, started, net_before
+            )
+
+        rule = self._match_rule(message)
+        if rule:
+            trace.append(f"правило «{rule[0]}»")
+            return self._reply(prefix + rule[1], "rule", 1.0, trace, started, net_before)
+
+        small_talk = dialog.match(message)
+        if small_talk:
+            state, answer = small_talk
+            trace.append(f"диалог: {state}")
+            return self._reply(prefix + answer, state, 1.0, trace, started, net_before)
+
+        steps = self.skills.plan(message)
+        if steps:
+            results = []
+            for name, slots in steps:
+                trace.append(f"навык: {name}")
+                results.append(self.skills.run(name, slots, allow_network))
+            answer = "\n".join(r.answer for r in results if r.answer)
+            sources = [src for r in results for src in r.sources]
+            return self._reply(prefix + answer, steps[-1][0], 1.0, trace, started, net_before, sources)
+
+        decision = self.intents.decide(message)
+        guess, guess_prob = self.intents.predict(message)
+        if decision:
+            intent, prob = decision
+            trace.append(f"намерение: {intent} ({prob:.2f})")
+            skill = INTENT_SKILL.get(intent)
+            if skill:
+                result = self.skills.run(skill, {}, allow_network)
+                return self._reply(prefix + result.answer, intent, prob, trace, started, net_before, result.sources)
+            if intent in INTENT_HINTS:
+                return self._reply(prefix + INTENT_HINTS[intent], "clarify", prob, trace, started, net_before)
+            if intent == "chitchat":
+                return self._reply(prefix + CHITCHAT, "chitchat", prob, trace, started, net_before)
+        else:
+            trace.append(f"намерение не уверено: {guess} ({guess_prob:.2f})")
+
+        memory = self.ask(message, allow_network=allow_network)
+        trace.append(f"память: уверенность {memory['confidence']}")
+        if memory["docs"] and memory["confidence"] >= 0.15:
+            reply = self._reply(
+                prefix + memory["answer"], "memory", memory["confidence"], trace, started, net_before, memory["sources"]
+            )
+            reply["docs"] = [{"sketch": d["sketch"], "source": d["source"]} for d in memory["docs"][:2]]
+            return reply
+        reasoned = self._reason(message, memory)
+        if reasoned:
+            trace.append(f"рассуждение: {self.llm.name}")
+            return self._reply(prefix + reasoned, "reasoning", memory["confidence"], trace, started, net_before, memory["sources"])
+        return self._reply(prefix + FALLBACK, "fallback", 0.0, trace, started, net_before)
+
+    def _reason(self, question: str, memory: dict) -> str | None:
+        """Последний шанс: пересказать найденное локальной моделью, если она подключена."""
+        if not self.llm.available():
+            return None
+        context = "\n".join(
+            f"[{doc.get('source', '')}] {doc.get('sentence', '')}"
+            for doc in memory.get("docs", [])
+            if doc.get("sentence")
+        )
+        if not context:
+            return None
+        answer = self.llm.generate(REASON_PROMPT.format(question=question, context=context))
+        return answer or None
+
+    def _reply(
+        self,
+        answer: str,
+        intent: str,
+        confidence: float,
+        trace: list[str],
+        started: float,
+        net_before: int,
+        sources: list[str] | None = None,
+    ) -> dict:
+        return {
+            "answer": answer.strip(),
+            "intent": intent,
+            "confidence": round(float(confidence), 3),
+            "sources": list(dict.fromkeys(s for s in (sources or []) if s)),
+            "trace": trace,
+            "latency_ms": round((time.perf_counter() - started) * 1000, 2),
+            "used_internet": self._net_fetches > net_before,
+        }
+
+    # ---------------------------------------------------------------- обучение
+    def teach(self, text: str, intent: str) -> dict:
+        """Дообучить классификатор намерений одной фразой — прямо в приложении."""
+        self.intents.add(text, intent)
+        self.intents.fit()
+        self.intents.save(self.home)
+        label, prob = self.intents.predict(text)
+        return {"intent": label, "confidence": round(prob, 3), "examples": len(self.intents.examples)}
+
+    def add_rule(self, trigger: str, response: str) -> None:
+        self.rules = [r for r in self.rules if r["trigger"] != dialog.normalise(trigger)]
+        self.rules.append({"trigger": dialog.normalise(trigger), "response": response.strip()})
+        (self.home / "rules.json").write_text(json.dumps(self.rules, ensure_ascii=False), encoding="utf-8")
+
+    def _parse_rule(self, message: str) -> tuple[str, str] | None:
+        match = _RULE_RE.search(message.strip())
+        if not match:
+            return None
+        trigger, response = match.group(1).strip(" ,"), match.group(2).strip(" .,")
+        return (trigger, response) if trigger and response else None
+
+    def _match_rule(self, message: str) -> tuple[str, str] | None:
+        key = dialog.normalise(message)
+        for rule in self.rules:
+            trigger = rule["trigger"]
+            if trigger and (key == trigger or key.startswith(trigger + " ")):
+                return trigger, rule["response"]
+        return None
+
+    # -------------------------------------------------------------- напоминания
+    def add_reminder(self, seconds: int, text: str) -> None:
+        self.reminders.append({"due": time.time() + max(0, seconds), "text": text, "created": time.time()})
+        self._save_reminders()
+
+    def pop_due_reminders(self) -> list[str]:
+        now = time.time()
+        due = [r["text"] for r in self.reminders if r["due"] <= now]
+        if due:
+            self.reminders = [r for r in self.reminders if r["due"] > now]
+            self._save_reminders()
+        return due
+
+    def _save_reminders(self) -> None:
+        (self.home / "reminders.json").write_text(
+            json.dumps(self.reminders, ensure_ascii=False), encoding="utf-8"
+        )
+
+    # ------------------------------------------------------------------ заметки
+    def notes(self) -> list[str]:
+        out = []
+        for idx, meta in enumerate(self.bank.meta):
+            if meta.get("kind") == "note":
+                text = self.bank.get_text(idx)
+                if text:
+                    out.append(text)
+        return out
+
+    def forget_all(self) -> None:
+        self.bank.flush()
+        shutil.rmtree(self.home, ignore_errors=True)
+        self.__init__(self.home, dim=self.dim, m=self.m, k=self.k, keep_payload=self.keep_payload)
 
     # ------------------------------------------------------------------ stats
     def stats(self) -> dict:

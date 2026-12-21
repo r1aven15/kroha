@@ -27,6 +27,13 @@ def main(argv: list[str] | None = None) -> int:
 
     sub.add_parser("train", help="обучить кодовые книги и языковую модель")
 
+    p_chat = sub.add_parser("chat", help="поговорить с агентом")
+    p_chat.add_argument("--offline", action="store_true", help="не обращаться в сеть")
+
+    p_teach = sub.add_parser("teach", help="дообучить классификатор намерений")
+    p_teach.add_argument("phrase")
+    p_teach.add_argument("intent")
+
     p_ask = sub.add_parser("ask", help="задать вопрос")
     p_ask.add_argument("question")
     p_ask.add_argument("--offline", action="store_true", help="не обращаться в сеть")
@@ -61,6 +68,26 @@ def main(argv: list[str] | None = None) -> int:
         print(f"уверенность: {result['confidence']}  задержка: {result['latency_ms']} мс")
         for src in result["sources"]:
             print(f"источник: {src}")
+
+    elif args.cmd == "chat":
+        print("Кроха на связи. Пустая строка или «выход» — конец. «что ты умеешь» — список навыков.")
+        while True:
+            try:
+                message = input("\nты: ").strip()
+            except (EOFError, KeyboardInterrupt):
+                print()
+                break
+            if message in {"", "выход", "exit", "quit"}:
+                break
+            result = agent.respond(message, allow_network=not args.offline)
+            print(f"кроха: {result['answer']}")
+            details = f"[{result['intent']} · {result['latency_ms']} мс"
+            if result["sources"]:
+                details += " · " + ", ".join(result["sources"])[:80]
+            print(f"       {details} · шаги: {' → '.join(result['trace'])}]")
+
+    elif args.cmd == "teach":
+        print(json.dumps(agent.teach(args.phrase, args.intent), ensure_ascii=False))
 
     elif args.cmd == "stats":
         print(json.dumps(agent.stats(), ensure_ascii=False, indent=2))
