@@ -81,3 +81,21 @@ python -m kroha.cli --home .kroha teach "фраза" intent   # дообучит
   не пропустит (CORS), у публичного allorigins/codetabs бывают 5xx.
 - Service worker отдаёт навигацию только из сети — иначе «Обновить» показывает старую
   версию; `*.py`, `*.txt`, `version.json`, `manifest.json` тоже всегда из сети.
+
+## APK для Android
+
+- Исходники в `android/`, сборка без Gradle: `ANDROID_HOME=… ./android/build.sh` →
+  `build/kroha.apk` (aapt2 → javac → d8 → zipalign → apksigner). `build/` в `.gitignore`.
+- Это WebView-оболочка над той же страницей; своего кода логики в приложении нет.
+  `NativeBridge` (`@JavascriptInterface`, имя `KrohaNative`) даёт три вещи, которых нет
+  у браузера: прямой HTTP (`fetchText`), выбор файлов (`onShowFileChooser`) и
+  сохранение сайта в «Загрузки» (`saveFile`).
+- Имена моста должны совпадать в `web/app.html` и Java — это проверяет
+  `test_native_bridge_contract_matches_android_sources`.
+- Подпись — отладочный ключ `android/kroha-debug.jks` (пароль `kroha123`). Он в репозитории
+  намеренно: иначе каждый билд получает новую подпись и обновление поверх не встаёт.
+- `python tools/build_pages.py` кладёт готовый APK в `docs/kroha.apk` — так он раздаётся
+  по https://r1aven15.github.io/kroha/kroha.apk. GitHub Pages подхватывает коммит
+  не мгновенно: до минуты отдаётся старый `index.html`, проверять через `?v=N`.
+- Длинную статью режем на `MAX_CHUNKS = 120` фрагментов: страница Википедии иначе
+  добавляла 1.6 МБ текста в память телефона.

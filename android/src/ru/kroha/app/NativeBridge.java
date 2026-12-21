@@ -89,7 +89,8 @@ public class NativeBridge {
                 out.write(data);
             }
             return target.getAbsolutePath();
-        } catch (Exception e) {
+        } catch (Throwable e) {
+            // на старых Android ссылка на MediaStore.Downloads может не разрешиться
             Log.w(TAG, "saveFile: " + e);
             return "";
         }
