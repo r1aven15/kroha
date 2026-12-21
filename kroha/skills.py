@@ -428,8 +428,10 @@ class Skills:
         if result.ran:
             first = result.output.splitlines()[0] if result.output else ""
             head += f" Проверил запуском: работает.\n{first}"
+        elif result.error.startswith("в браузере"):
+            head += " Синтаксис в порядке; запустить здесь нечем — скачай файл и запусти у себя."
         else:
-            head += f" Синтаксис в порядке, но запустить здесь не могу: {result.error or 'нет подпроцессов'}."
+            head += f" Запустить не удалось: {result.error or 'нет подпроцессов'}."
         tail = (
             f"\nЛежит в projects/{self.agent.current_code()}/{result.name}.\n"
             f"Что дальше: «добавь сохранение в файл», «добавь тесты», «перепиши на js»."
@@ -444,7 +446,12 @@ class Skills:
                 "Пока нет программы, которую можно править. Скажи «напиши код для …».",
                 ok=False,
             )
-        state = "перезапустил — работает" if result.ran else f"но запуск не удался: {result.error}"
+        if result.ran:
+            state = "перезапустил — работает"
+        elif result.error.startswith("в браузере"):
+            state = "пересобрал, синтаксис в порядке"
+        else:
+            state = f"запуск не удался: {result.error}"
         payload = {
             "name": result.name,
             "lang": codegen.KINDS[result.kind].lang,
