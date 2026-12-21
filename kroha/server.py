@@ -92,7 +92,25 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _serve_site(self, path: str) -> None:
+        parts = [p for p in path.split("/") if p]
+        if len(parts) < 2:
+            self._send(404, b"not found", "text/plain")
+            return
+        slug = parts[1]
+        name = parts[2] if len(parts) > 2 else "index.html"
+        file = AGENT.projects / slug / name
+        if not file.is_file() or file.suffix not in {".html", ".css", ".js", ".png", ".svg"}:
+            self._send(404, b"not found", "text/plain")
+            return
+        ctype = {".html": "text/html; charset=utf-8", ".css": "text/css", ".js": "text/javascript",
+                 ".svg": "image/svg+xml", ".png": "image/png"}[file.suffix]
+        self._send(200, file.read_bytes(), ctype)
+
     def do_GET(self) -> None:
+        if self.path.startswith("/site/"):
+            self._serve_site(self.path)
+            return
         if self.path in ("/", "/index.html"):
             self._send(200, PAGE.encode("utf-8"), "text/html; charset=utf-8")
         elif self.path == "/api/stats":

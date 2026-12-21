@@ -58,6 +58,10 @@ FALLBACK = (
     "Не понял запрос. Могу поискать в памяти, посчитать, запомнить заметку или поставить "
     "напоминание. Скажи «что ты умеешь» — покажу список."
 )
+EMPTY_MEMORY = (
+    "Я пока ничего не читал — память пуста. Скинь файл или ссылку: «прочитай https://…», "
+    "и я запомню материал."
+)
 _RULE_RE = re.compile(
     r"(?:когда|если|каждый раз когда)\s+я\s+(?:скажу|напишу|говорю)\s*[«\"']?(.+?)[»\"']?\s*[,;\-—]?\s*"
     r"(?:отвечай|говори|пиши|ответь)\s*[«\"']?(.+)$",
@@ -95,6 +99,8 @@ class Agent:
         self.rules: list[dict] = []
         self.reminders: list[dict] = []
         self.skills = Skills(self)
+        self.projects = self.home / "projects"
+        self.projects.mkdir(parents=True, exist_ok=True)
         self.llm = llm or from_env()
         self._load_state()
 
@@ -442,6 +448,11 @@ class Agent:
             sources = [src for r in results for src in r.sources]
             return self._reply(prefix + answer, steps[-1][0], 1.0, trace, started, net_before, sources)
 
+        note = self.find_note(message)
+        if note:
+            trace.append("заметка: точное совпадение")
+            return self._reply(prefix + f"В заметках: «{note}»", "note_found", 1.0, trace, started, net_before)
+
         decision = self.intents.decide(message)
         guess, guess_prob = self.intents.predict(message)
         if decision:
@@ -457,6 +468,10 @@ class Agent:
                 return self._reply(prefix + CHITCHAT, "chitchat", prob, trace, started, net_before)
         else:
             trace.append(f"намерение не уверено: {guess} ({guess_prob:.2f})")
+
+        if not self.is_trained or not len(self.bank):
+            trace.append("память: пусто")
+            return self._reply(prefix + EMPTY_MEMORY, "fallback", 0.0, trace, started, net_before)
 
         memory = self.ask(message, allow_network=allow_network)
         trace.append(f"память: уверенность {memory['confidence']}")
@@ -551,6 +566,68 @@ class Agent:
     def _save_reminders(self) -> None:
         (self.home / "reminders.json").write_text(
             json.dumps(self.reminders, ensure_ascii=False), encoding="utf-8"
+        )
+
+    # ------------------------------------------------------------- проекты/опыт
+    def current_project(self) -> str | None:
+        path = self.home / "current_project.json"
+        if not path.exists():
+            return None
+        try:
+            return json.loads(path.read_text(encoding="utf-8")).get("slug")
+        except (ValueError, OSError):
+            return None
+
+    def set_current_project(self, slug: str) -> None:
+        (self.home / "current_project.json").write_text(
+            json.dumps({"slug": slug}, ensure_ascii=False), encoding="utf-8"
+        )
+
+    def search_lexical(self, tokens: list[str], limit: int = 5, max_docs: int = 5000) -> list[int]:
+        """Точный поиск по словам: вектора хороши для смысла, но рецепт ищется по терминам."""
+        if not tokens:
+            return []
+        scored: list[tuple[int, int]] = []
+        for idx in range(min(len(self.bank), max_docs)):
+            text = self.bank.get_text(idx)
+            if not text:
+                continue
+            low = text.lower()
+            hits = sum(low.count(token) for token in tokens)
+            if hits:
+                scored.append((hits, idx))
+        scored.sort(reverse=True)
+        return [idx for _, idx in scored[:limit]]
+
+    def find_note(self, message: str) -> str | None:
+        """Личные заметки ищем по словам, а не по смыслу: это свои данные, тут промах дороже."""
+        stems = [token[:5] for token in content_tokens(message) if len(token) > 3]
+        if not stems:
+            return None
+        for note in self.notes():
+            low = note.lower()
+            if any(stem in low for stem in stems):
+                return note
+        return None
+
+    def doc_text(self, source: str, limit: int = 6000) -> str:
+        """Весь текст документа, а не один фрагмент: рецепт часто размазан по кускам."""
+        parts: list[str] = []
+        for idx, meta in enumerate(self.bank.meta):
+            if meta.get("source") == source:
+                text = self.bank.get_text(idx)
+                if text:
+                    parts.append(text)
+        return "\n".join(parts)[:limit]
+
+    def load_prefs(self) -> dict:
+        path = self.home / "prefs.json"
+        return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+
+    def save_prefs(self, prefs: dict) -> None:
+        merged = {**self.load_prefs(), **prefs}
+        (self.home / "prefs.json").write_text(
+            json.dumps(merged, ensure_ascii=False, indent=2), encoding="utf-8"
         )
 
     # ------------------------------------------------------------------ заметки

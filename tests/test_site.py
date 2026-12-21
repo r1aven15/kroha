@@ -1,0 +1,141 @@
+"""Тесты «агент делает»: рецепт из прочитанного, сборка сайта, правки по замечаниям."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from kroha import recipes, site
+from kroha.agent import Agent
+
+DATA = Path(__file__).resolve().parent.parent / "data"
+LANDING = (DATA / "06_landing.txt").read_text(encoding="utf-8")
+
+
+@pytest.fixture()
+def agent(tmp_path):
+    a = Agent(tmp_path / "kroha")
+    for path in sorted(DATA.glob("*.txt")):
+        a.learn_file(path)
+    a.train()
+    return a
+
+
+def test_steps_are_extracted_from_numbered_list():
+    steps = recipes.extract_steps(LANDING)
+    assert len(steps) >= 6
+    assert any("Сверстайте" in s for s in steps)
+    assert all(len(s) > 12 for s in steps)
+
+
+def test_steps_survive_inline_numbering():
+    text = "Вступление. 1. Создайте файл index.html и разметку. 2. Подключите стили и шрифты."
+    steps = recipes.extract_steps(text)
+    assert len(steps) == 2 and steps[0].startswith("Создайте")
+
+
+def test_recipe_is_found_in_learned_material(agent):
+    recipe = recipes.find_recipe(agent, "сайт лендинг")
+    assert recipe is not None
+    assert "06_landing" in recipe.source
+    assert len(recipe.steps) >= 6
+
+
+def test_recipe_is_none_without_material(tmp_path):
+    a = Agent(tmp_path / "empty")
+    a.learn("Байкал — самое глубокое озеро планеты.", source="baikal.txt")
+    a.train()
+    assert recipes.find_recipe(a, "сайт лендинг") is None
+
+
+def test_site_is_built_from_the_recipe(agent):
+    result = agent.respond("создай сайт для кофейни")
+    assert result["intent"] == "make_site"
+    assert "8 шагов" in result["answer"] or "шага" in result["answer"]
+
+    html = (agent.projects / "dlya-kofeyni" / "index.html").read_text(encoding="utf-8")
+    assert "Сайт для кофейни" in html
+    assert "Сверстайте страницу" in html
+    assert html.count('class="card"') >= 6
+    assert "06_landing" in html
+
+
+def test_revision_changes_color_theme_and_sections(agent):
+    agent.respond("создай сайт для кофейни")
+    assert "кнопка" in agent.respond("сделай кнопку красной")["answer"]
+    assert "светлая тема" in agent.respond("светлая тема")["answer"]
+    assert "Отзывы" in agent.respond("добавь раздел Отзывы")["answer"]
+
+    html = (agent.projects / "dlya-kofeyni" / "index.html").read_text(encoding="utf-8")
+    assert "#e5484d" in html
+    assert "Отзывы" in html
+    prefs = json.loads((agent.projects / "dlya-kofeyni" / "prefs.json").read_text(encoding="utf-8"))
+    assert prefs["theme"] == "light"
+
+
+def test_revision_without_details_asks_for_details(agent):
+    agent.respond("создай сайт для кофейни")
+    result = agent.respond("это не так")
+    assert result["intent"] == "revise_site"
+    assert "точнее" in result["answer"]
+
+
+def test_revision_of_missing_section_is_honest(agent):
+    agent.respond("создай сайт для кофейни")
+    assert "нет" in agent.respond("убери раздел Такого")["answer"]
+
+
+def test_revision_without_any_site_does_not_crash(tmp_path):
+    a = Agent(tmp_path / "k")
+    result = a.respond("исправь заголовок")
+    assert result["answer"]
+    assert result["intent"] != "revise_site"
+
+
+def test_project_and_taste_survive_restart(tmp_path):
+    home = tmp_path / "kroha"
+    first = Agent(home)
+    first.learn_file(DATA / "06_landing.txt")
+    first.train()
+    first.respond("создай сайт для кофейни")
+    first.respond("сделай кнопку красной")
+
+    second = Agent(home)
+    assert second.current_project() == "dlya-kofeyni"
+    assert second.load_prefs()["button"] == "#e5484d"
+
+    second.respond("создай сайт для пекарни")
+    html = (home / "projects" / "dlya-pekarni" / "index.html").read_text(encoding="utf-8")
+    assert "#e5484d" in html, "вкус должен переноситься на новый проект"
+
+
+def test_slug_is_readable_transliteration():
+    assert site.slugify("Сайт для кофейни") == "sayt-dlya-kofeyni"
+
+
+@pytest.mark.parametrize(
+    "feedback,key",
+    [
+        ("сделай кнопку красной", "button"),
+        ("акцент синий", "accent"),
+        ("крупнее текст", "scale"),
+        ("добавь раздел Цены", "add_section"),
+        ("заголовок «Кофейня у дома»", "title"),
+        ("сделай фон тёмным", "theme"),
+    ],
+)
+def test_feedback_parsing(feedback, key):
+    assert key in site.parse_feedback(feedback)
+
+
+def test_render_keeps_contrast_for_light_and_dark():
+    project = site.SiteProject(Path("/tmp"), "contrast")
+    project.prefs.update({"theme": "light", "title": "Тест", "button": "#fde047"})
+    light = project.render()
+    assert "--btn-fg:#0b0f14" in light  # тёмный текст на светлой кнопке
+
+    project.prefs["button"] = "#1e293b"
+    dark = project.render()
+    assert "--btn-fg:#ffffff" in dark  # светлый текст на тёмной кнопке

@@ -32,8 +32,10 @@ class PQ:
         return self.m
 
     def fit(self, X: np.ndarray) -> "PQ":
-        if len(X) < 2:
-            raise ValueError("need at least 2 vectors to train")
+        if len(X) == 0:
+            raise ValueError("need at least one vector to train")
+        if len(X) == 1:
+            X = np.vstack([X, X])  # один документ: кодовая книга из одного центроида
         k = max(2, min(self.k_max, len(X)))
         C = np.zeros((self.m, k, self.dsub), dtype=np.float32)
         for j in range(self.m):

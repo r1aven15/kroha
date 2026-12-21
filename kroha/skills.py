@@ -12,6 +12,8 @@ import re
 import time
 from dataclasses import dataclass, field
 
+from . import recipes, site
+
 URL_RE = re.compile(r"https?://[^\s<>\"'«»]+")
 _SUMMARY_HINT = re.compile(r"(кратко|коротко|о ч[её]м|суммир|перескаж|что (?:там|внутри)|тезис)", re.I)
 
@@ -26,6 +28,14 @@ _ALLOWED_AST = (
     ast.Expression, ast.BinOp, ast.UnaryOp, ast.Constant, ast.Add, ast.Sub, ast.Mult,
     ast.Div, ast.Pow, ast.Mod, ast.FloorDiv, ast.USub, ast.UAdd,
 )
+
+
+def _steps_word(n: int) -> str:
+    if n % 10 == 1 and n % 100 != 11:
+        return "шаг"
+    if n % 10 in (2, 3, 4) and n % 100 not in (12, 13, 14):
+        return "шага"
+    return "шагов"
 
 
 @dataclass
@@ -81,6 +91,8 @@ class Skills:
             "time": self.time,
             "date": self.date,
             "calc": self.calc,
+            "make_site": self.make_site,
+            "revise_site": self.revise_site,
             "summarize": self.summarize,
         }
 
@@ -116,6 +128,22 @@ class Skills:
             return [("time", {})]
         if re.search(r"(какое сегодня число|какая (сегодня )?дата|какой сегодня день|какое число)", low):
             return [("date", {})]
+
+        m = re.search(
+            r"(?:созда|сдела|сгенерир|сверста|построй|нарису)\w*\s+(?:мне\s+)?"
+            r"(?:сайт|лендинг|страниц\w*|визитк\w*)\s*(.*)$",
+            low,
+        )
+        if m:
+            return [("make_site", {"topic": m.group(1).strip(" .")})]
+
+        if self.agent.current_project() and re.search(
+            r"(это не так|не так|исправ|поправ|передел|поменя|"
+            r"сделай (?:его |ее |кнопк|фон|текст|заголов|акцент|цвет)|акцент\w*|"
+            r"добавь раздел|убери раздел|заголов|крупнее|мельче|светл\w* тем|темн\w* тем)",
+            low,
+        ):
+            return [("revise_site", {"feedback": text})]
 
         m = re.match(r"^(?:запомни|запиши|сохрани|отметь|добавь в заметки)[,:]?\s*(?:что\s+)?(.+)$", text, re.I)
         if m:
@@ -223,6 +251,68 @@ class Skills:
         if not sentences:
             return SkillResult(f"Про «{query}» в памяти ничего нет.")
         return SkillResult("Коротко:\n" + "\n".join(f"• {s}" for s in sentences), sources=sources)
+
+    def make_site(self, topic: str = "", allow_network: bool = True) -> SkillResult:
+        tail = topic.strip(" .")
+        recipe = (
+            recipes.find_recipe(self.agent, f"сайт лендинг {tail}".strip())
+            or recipes.find_recipe(self.agent, "сайт лендинг")
+        )
+        if tail.lower().startswith(("для ", "про ", "о ", "по ")):
+            title = "Сайт " + tail
+        elif tail:
+            title = "Сайт: " + tail
+        else:
+            title = recipe.title if recipe and recipe.title else "Моя страница"
+        project = site.SiteProject(self.agent.projects, site.slugify(tail or title))
+        project.prefs.update(self.agent.load_prefs())
+        if recipe:
+            project.prefs["steps"] = recipe.steps  # материал обновился — шаги тоже
+            project.prefs["source"] = recipe.source
+        if project.is_new:
+            project.prefs["title"] = title
+        project.save()
+        self.agent.set_current_project(project.slug)
+
+        if recipe:
+            note = f"Взял {len(recipe.steps)} {_steps_word(len(recipe.steps))} из «{recipe.title or recipe.source}»."
+        else:
+            note = (
+                "Материала про это в памяти нет — собрал по общему шаблону. "
+                "Скинь ссылку («прочитай https://…»), и я переделаю по ней."
+            )
+        return SkillResult(
+            f"Готово: «{project.prefs['title']}». {note}\n"
+            f"Открыть: /site/{project.slug}/\n"
+            f"Что поправить? Например: «сделай кнопку красной», «добавь раздел Отзывы», "
+            f"«заголовок «Кофейня у дома»», «крупнее текст».",
+            sources=[recipe.source] if recipe and recipe.source else [],
+        )
+
+    def revise_site(self, feedback: str = "", allow_network: bool = True) -> SkillResult:
+        slug = self.agent.current_project()
+        if not slug:
+            return SkillResult("Пока нет сайта, который можно править. Скажи «создай сайт …».")
+        project = site.SiteProject(self.agent.projects, slug)
+        changes = site.parse_feedback(feedback)
+        applied = project.apply(changes) if changes else []
+        if not applied and "remove_section" in changes:
+            return SkillResult(f"Раздела «{changes['remove_section']}» на странице нет — убирать нечего.")
+        if not applied:
+            return SkillResult(
+                "Понял, что что-то не так, но не понял что именно. Скажи точнее: "
+                "«сделай кнопку красной», «добавь раздел Отзывы», «крупнее текст», "
+                "«заголовок «Новое название»», «светлая тема»."
+            )
+        project.save()
+        project.log(feedback, applied)
+        if "theme" in changes:
+            self.agent.save_prefs({"bg": None, "text": None})
+        self.agent.save_prefs({k: project.prefs[k] for k in ("accent", "theme", "scale") if k in project.prefs}
+                              | {k: project.prefs[k] for k in ("button", "bg", "text") if k in project.prefs})
+        return SkillResult(
+            "Поправил:\n" + "\n".join(f"• {item}" for item in applied) + f"\nОткрыть: /site/{slug}/"
+        )
 
     def stats(self, allow_network: bool = True) -> SkillResult:
         s = self.agent.stats()
