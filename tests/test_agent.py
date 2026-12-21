@@ -1,12 +1,33 @@
 import numpy as np
 import pytest
 
+from kroha import fetch, recipes
 from kroha.agent import Agent
 from kroha.brain import NGramLM
 from kroha.hashing import embed
 from kroha.pq import PQ
 
 DATA = __import__("pathlib").Path(__file__).resolve().parent.parent / "data"
+
+
+def test_wrapped_lines_are_not_lost_when_chunking():
+    """Переносы строк в исходнике не должны терять текст: раньше терялась половина."""
+    text = "Глава.\n" + "короткая строка про сайт\n" * 40 + "1. Сделайте страницу.\n2. Проверьте её.\n"
+    chunks = fetch.split_passages(text)
+    joined = " ".join(chunks)
+    assert joined.count("короткая строка про сайт") == 40
+    assert "1. Сделайте страницу." in joined
+    assert "2. Проверьте её." in joined
+
+
+def test_numbered_step_survives_chunk_boundary(tmp_path):
+    """Номер пункта и его текст не должны расходиться по разным кускам."""
+    a = Agent(tmp_path / "kroha")
+    a.learn_file("data/06_landing.txt")
+    a.train()
+    steps = recipes.extract_steps(a.doc_text("data/06_landing.txt"), limit=10)
+    assert len(steps) == 8
+    assert any(step.startswith("Выберите один акцентный цвет") for step in steps)
 
 
 def test_embedding_is_normalised_and_stable():

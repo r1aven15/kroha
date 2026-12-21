@@ -46,6 +46,14 @@ def _rgb(hexv: str) -> tuple[int, int, int]:
     return int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16)
 
 
+def _short_source(source: str) -> str:
+    """В подвале страницы — «data/06_landing.txt», а не «/home/pyodide/data/06_landing.txt»."""
+    parts = [part for part in source.replace("\\", "/").split("/") if part]
+    if "data" in parts:
+        return "/".join(parts[parts.index("data"):])[:80]
+    return "/".join(parts[-2:])[:80]
+
+
 def _lum(hexv: str) -> float:
     r, g, b = _rgb(hexv)
     return (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255
@@ -158,7 +166,7 @@ class SiteProject:
             p["lead"] or f"Страница «{p['title']}», собранная агентом по материалу из своей памяти."
         )
         source = p.get("source") or ""
-        source_note = f" по материалу <code>{html.escape(source[:80])}</code>" if source else ""
+        source_note = f" по материалу <code>{html.escape(_short_source(source))}</code>" if source else ""
 
         steps = p.get("steps") or []
         cards = "\n".join(

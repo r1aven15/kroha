@@ -73,17 +73,31 @@ def fetch_text(url: str, timeout: float = 15.0) -> tuple[str, str]:
 
 
 def split_passages(text: str, max_chars: int = 700, min_chars: int = 120) -> list[str]:
-    """Cut a long text into overlapping chunks the agent can store one by one."""
-    paragraphs = [p.strip() for p in text.split("\n") if len(p.strip()) >= 40]
+    """Нарезать текст на куски по границам предложений.
+
+    Ничего не выбрасываем: переносы строк в исходнике рвут предложения на куски
+    по 30–40 символов, и отбрасывание коротких строк теряло половину текста.
+    """
+    flat = re.sub(r"\s+", " ", text).strip()
+    if not flat:
+        return []
     chunks: list[str] = []
     buf = ""
-    for para in paragraphs:
-        if len(buf) + len(para) + 1 <= max_chars:
-            buf = f"{buf} {para}".strip()
-        else:
-            if len(buf) >= min_chars:
+    for sentence in re.split(r"(?<=[.!?…])\s+", flat):
+        while len(sentence) > max_chars:
+            if buf:
                 chunks.append(buf)
-            buf = para[:max_chars]
-    if len(buf) >= min_chars:
+                buf = ""
+            chunks.append(sentence[:max_chars].strip())
+            sentence = sentence[max_chars:].lstrip()
+        if not sentence:
+            continue
+        if len(buf) + len(sentence) + 1 <= max_chars:
+            buf = f"{buf} {sentence}".strip()
+            continue
+        if buf:
+            chunks.append(buf)
+        buf = sentence
+    if buf:
         chunks.append(buf)
     return chunks

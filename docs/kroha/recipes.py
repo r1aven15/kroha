@@ -41,6 +41,18 @@ def _clean(line: str) -> str:
     return re.sub(r"\s+", " ", line).strip().rstrip(";:")
 
 
+def _shorten(step: str, limit: int = 420) -> str:
+    """Длинный пункт обрезаем по границе фразы, а не выбрасываем целиком."""
+    if len(step) <= limit:
+        return step
+    cut = step[:limit]
+    for mark in (". ", "! ", "? ", "; ", ", "):
+        pos = cut.rfind(mark)
+        if pos > limit * 0.55:
+            return cut[: pos + 1].strip()
+    return cut.rstrip() + "…"
+
+
 def extract_steps(text: str, limit: int = 8) -> list[str]:
     """Нумерованные пункты, маркеры, а если их нет — предложения с глаголом действия."""
     # фрагменты склеиваются в строку: вернём переносы перед «7. Сделайте …»
@@ -62,8 +74,8 @@ def extract_steps(text: str, limit: int = 8) -> list[str]:
                 break
             step = _clean(f"{step} {nxt}")
             i += 1
-        if 12 <= len(step) <= 320:
-            steps.append(step)
+        if len(step) >= 12:
+            steps.append(_shorten(step))
     if len(steps) < 2:
         for sentence in _SENT.split(text):
             sentence = _clean(sentence)

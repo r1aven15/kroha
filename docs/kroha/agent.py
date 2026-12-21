@@ -625,7 +625,8 @@ class Agent:
                 text = self.bank.get_text(idx)
                 if text:
                     parts.append(text)
-        return "\n".join(parts)[:limit]
+        # склеиваем пробелом: перевод строки разрывал пункт «4.» и его текст
+        return " ".join(parts)[:limit]
 
     def load_prefs(self) -> dict:
         path = self.home / "prefs.json"
