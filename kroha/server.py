@@ -59,6 +59,8 @@ function add(cls, html){
   row.appendChild(b); log.appendChild(row); log.scrollTop=log.scrollHeight; return b;
 }
 const esc=s=>s.replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
+// «/site/slug/» в ответе — это ссылка на собранный сайт, а не просто текст
+const link=s=>esc(s).replace(/(\/site\/[\w-]+\/?)/g,'<a href="$1" target="_blank" rel="noopener">$1</a>');
 async function send(text){
   add('me', esc(text));
   go.disabled=true;
@@ -67,7 +69,7 @@ async function send(text){
     const d=await r.json();
     const tags=(d.sources||[]).map(s=>`<span class="tag">${esc(s.replace(/^https?:\\/\\//,'').slice(0,42))}</span>`).join('');
     const sketch=(d.docs&&d.docs[0])?`<div class="sketch">код расшифрован как: ${esc(d.docs[0].sketch)}</div>`:'';
-    add('bot', `${esc(d.answer)}<div class="meta">${d.intent} · ${d.latency_ms} мс${d.used_internet?' · текст из сети':''}</div>`
+    add('bot', `${link(d.answer)}<div class="meta">${d.intent} · ${d.latency_ms} мс${d.used_internet?' · текст из сети':''}</div>`
       + (tags?`<div>${tags}</div>`:'') + sketch
       + `<div class="steps">шаги: ${esc((d.trace||[]).join(' → '))}</div>`);
   }catch(e){ add('bot','Ошибка: '+esc(String(e))); }
