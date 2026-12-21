@@ -3,40 +3,63 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<title>Кроха — свой агент в браузере</title>
+<title>Кроха</title>
+<link rel="manifest" href="manifest.webmanifest">
+<meta name="theme-color" content="#0b0f14">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-192.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <style>
   :root{
     --bg:#0b0f14; --panel:#121821; --line:#1e2733; --fg:#e8eef7; --muted:#8fa1b6;
-    --acc:#5b9dff; --ok:#34d399; --me:#1d4ed8;
+    --acc:#5b9dff; --me:#1d4ed8; --ok:#34d399;
   }
   *{box-sizing:border-box}
-  html,body{height:100%}
+  html,body{height:100%;overscroll-behavior:none}
   body{
     margin:0;background:var(--bg);color:var(--fg);
-    font:16px/1.6 ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+    font:16px/1.55 ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
     display:flex;flex-direction:column;
   }
   header{
-    padding:14px 18px;border-bottom:1px solid var(--line);display:flex;
-    align-items:baseline;gap:10px;flex-wrap:wrap;
+    padding:10px 16px;border-bottom:1px solid var(--line);
+    display:flex;align-items:center;gap:10px;flex-wrap:wrap;
+    padding-top:calc(10px + env(safe-area-inset-top));
   }
-  header h1{font-size:18px;margin:0;letter-spacing:-.01em}
-  header p{margin:0;color:var(--muted);font-size:13px}
-  #log{flex:1;overflow-y:auto;padding:18px;display:flex;flex-direction:column;gap:12px;max-width:820px;width:100%;margin:0 auto}
+  header h1{font-size:17px;margin:0;letter-spacing:-.01em}
+  header .sub{color:var(--muted);font-size:12px}
+  header .grow{flex:1}
+  header button{
+    background:transparent;border:1px solid var(--line);color:var(--fg);
+    padding:8px 12px;border-radius:10px;font-size:13px;cursor:pointer;min-height:38px;
+  }
+  header button:active{background:#1a2330}
+  header label{display:flex;align-items:center;gap:6px;color:var(--muted);font-size:12px}
+  #log{flex:1;overflow-y:auto;padding:16px;display:flex;flex-direction:column;gap:10px;max-width:820px;width:100%;margin:0 auto}
   .msg{display:flex}
   .msg.me{justify-content:flex-end}
   .bubble{
-    max-width:min(680px,92%);padding:11px 14px;border-radius:14px;background:var(--panel);
+    max-width:min(680px,94%);padding:11px 14px;border-radius:14px;background:var(--panel);
     border:1px solid var(--line);white-space:pre-wrap;word-break:break-word;
   }
   .msg.me .bubble{background:var(--me);border-color:transparent;color:#fff}
   .bubble a{color:var(--acc)}
+  .bubble code{background:#0f1620;padding:1px 5px;border-radius:5px;font-size:.92em}
   .meta{margin-top:6px;color:var(--muted);font-size:12px}
-  .hint{color:var(--muted);font-size:12.5px;margin-top:8px}
-  .hint code{background:#0f1620;padding:1px 5px;border-radius:5px}
+  .sitecard{
+    margin-top:10px;padding:12px;border:1px solid var(--line);border-radius:12px;background:#0f1620;
+    display:flex;flex-direction:column;gap:8px;
+  }
+  .sitecard .row{display:flex;gap:8px;flex-wrap:wrap}
+  .sitecard button{
+    padding:10px 14px;border-radius:10px;border:0;background:var(--ok);color:#04211a;
+    font-weight:650;font-size:14px;cursor:pointer;min-height:42px;
+  }
+  .sitecard button.ghost{background:#1b2634;color:var(--fg)}
   form{
-    position:sticky;bottom:0;background:linear-gradient(180deg,transparent,var(--bg) 28%);
-    padding:14px 18px calc(14px + env(safe-area-inset-bottom));display:flex;gap:8px;
+    position:sticky;bottom:0;background:linear-gradient(180deg,transparent,var(--bg) 26%);
+    padding:12px 16px calc(12px + env(safe-area-inset-bottom));display:flex;gap:8px;
     max-width:820px;margin:0 auto;width:100%;
   }
   input{
@@ -44,168 +67,374 @@
     background:var(--panel);color:var(--fg);font-size:16px;outline:none;
   }
   input:focus{border-color:var(--acc)}
-  button{
-    padding:13px 20px;border-radius:12px;border:0;background:var(--acc);color:#04121f;
+  form button{
+    padding:13px 18px;border-radius:12px;border:0;background:var(--acc);color:#04121f;
     font-weight:650;font-size:15px;min-height:46px;cursor:pointer;
   }
-  button:disabled{opacity:.5;cursor:default}
-  #boot{
-    position:fixed;inset:0;background:var(--bg);display:flex;flex-direction:column;
-    align-items:center;justify-content:center;gap:14px;padding:24px;text-align:center;z-index:10;
-  }
+  form button:disabled{opacity:.5}
+  #boot{position:fixed;inset:0;background:var(--bg);display:flex;flex-direction:column;
+    align-items:center;justify-content:center;gap:14px;padding:24px;text-align:center;z-index:30}
   #boot .bar{width:min(320px,80%);height:4px;background:var(--line);border-radius:4px;overflow:hidden}
   #boot .bar i{display:block;height:100%;width:0;background:var(--acc);transition:width .3s}
-  #boot p{color:var(--muted);margin:0;font-size:14px;max-width:420px}
-  #preview{
-    position:fixed;inset:0;background:rgba(4,7,11,.72);backdrop-filter:blur(3px);
-    display:none;padding:12px;z-index:20;
-  }
-  #preview.on{display:flex;flex-direction:column;gap:8px}
-  #preview .head{display:flex;justify-content:space-between;align-items:center;gap:8px;color:var(--fg)}
-  #preview iframe{flex:1;width:100%;border:0;border-radius:12px;background:#fff}
-  #preview button{background:#243044;color:var(--fg)}
-  @media (max-width:520px){ header p{display:none} }
+  #boot p{color:var(--muted);margin:0;font-size:14px;max-width:430px}
+  #preview{position:fixed;inset:0;background:#05080c;display:none;z-index:20;flex-direction:column}
+  #preview.on{display:flex}
+  #preview .head{display:flex;justify-content:space-between;align-items:center;gap:8px;
+    padding:10px 12px;padding-top:calc(10px + env(safe-area-inset-top));border-bottom:1px solid var(--line)}
+  #preview .head b{font-size:14px}
+  #preview .head button{background:#1b2634;border:0;color:var(--fg);padding:9px 14px;
+    border-radius:10px;font-size:13px;min-height:40px;cursor:pointer}
+  #preview iframe{flex:1;width:100%;border:0;background:#fff}
+  #toast{position:fixed;left:50%;transform:translateX(-50%);bottom:84px;background:#1b2634;
+    color:var(--fg);padding:10px 14px;border-radius:10px;font-size:13px;opacity:0;
+    transition:opacity .25s;pointer-events:none;z-index:40;max-width:90vw;text-align:center}
+  #toast.on{opacity:1}
+  @media (max-width:560px){ header .sub{display:none} }
 </style>
 </head>
 <body>
 <header>
   <h1>Кроха</h1>
-  <p>свой агент целиком в браузере: память 16 байт на документ, никаких чужих моделей</p>
+  <span class="sub" id="meminfo">загрузка…</span>
+  <span class="grow"></span>
+  <label><input type="checkbox" id="readlinks" checked> читать ссылки</label>
+  <button id="openSiteBtn" style="display:none">Открыть сайт</button>
+  <button id="updateBtn">Обновить</button>
 </header>
+
 <div id="log"></div>
 <form id="f"><input id="q" placeholder="создай сайт для кофейни" autocomplete="off"><button id="go">Отправить</button></form>
 
 <div id="boot">
   <div class="bar"><i id="prog"></i></div>
-  <p id="boottext">Загружаю Python и numpy…</p>
+  <p id="boottext">Загружаю Python…</p>
 </div>
 
 <div id="preview">
-  <div class="head"><b>Собранный сайт</b>
-    <span><button id="openTab">Открыть в новой вкладке</button> <button id="closePreview">Закрыть</button></span>
+  <div class="head">
+    <b id="previewTitle">Собранный сайт</b>
+    <span>
+      <button id="downloadBtn">Скачать</button>
+      <button id="closePreview">Закрыть</button>
+    </span>
   </div>
-  <iframe id="frame" sandbox="allow-same-origin"></iframe>
+  <iframe id="frame"></iframe>
 </div>
+
+<div id="toast"></div>
 
 <script src="https://cdn.jsdelivr.net/pyodide/v0.26.4/full/pyodide.js"></script>
 <script>
-const log = document.getElementById('log');
-const q = document.getElementById('q');
-const go = document.getElementById('go');
-const boot = document.getElementById('boot');
-const boottext = document.getElementById('boottext');
-const prog = document.getElementById('prog');
-const preview = document.getElementById('preview');
-const frame = document.getElementById('frame');
-let pyodide = null, chat = null, lastHtml = '';
+const $ = id => document.getElementById(id);
+const log = $('log'), q = $('q'), go = $('go'), boot = $('boot'), boottext = $('boottext');
+const prog = $('prog'), preview = $('preview'), frame = $('frame'), toastEl = $('toast');
+const meminfo = $('meminfo'), openSiteBtn = $('openSiteBtn');
 
-const esc = s => s.replace(/[&<>]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
-const link = s => esc(s).replace(/(\/site\/[\w-]+\/?)/g, '<a href="#" data-site="$1">$1</a>');
+let py = null, api = {}, lastHtml = '', loadedVersion = '';
+const STATE_VERSION = 1;
 
-function add(cls, html){
+const esc = s => String(s).replace(/[&<>]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
+
+function toast(msg){
+  toastEl.textContent = msg; toastEl.classList.add('on');
+  clearTimeout(toast._t); toast._t = setTimeout(() => toastEl.classList.remove('on'), 2600);
+}
+
+function addBot(html, meta){
   const row = document.createElement('div');
-  row.className = 'msg ' + cls;
+  row.className = 'msg bot';
   const b = document.createElement('div');
   b.className = 'bubble';
-  b.innerHTML = html;
-  row.appendChild(b);
-  log.appendChild(row);
-  log.scrollTop = log.scrollHeight;
+  b.innerHTML = esc(html).replace(/(\/site\/[\w-]+\/?)/g, '<a href="#" data-site="$1">$1</a>') +
+    (meta ? `<div class="meta">${esc(meta)}</div>` : '');
+  row.appendChild(b); log.appendChild(row); log.scrollTop = log.scrollHeight;
   return b;
 }
-
-function showPreview(html){
-  lastHtml = html;
-  frame.srcdoc = html;
-  preview.classList.add('on');
+function addMe(text){
+  const row = document.createElement('div');
+  row.className = 'msg me';
+  const b = document.createElement('div');
+  b.className = 'bubble'; b.textContent = text;
+  row.appendChild(b); log.appendChild(row); log.scrollTop = log.scrollHeight;
+}
+function addNote(html){
+  const row = document.createElement('div');
+  row.className = 'msg bot';
+  const b = document.createElement('div');
+  b.className = 'bubble'; b.innerHTML = `<span class="meta">${esc(html)}</span>`;
+  row.appendChild(b); log.appendChild(row); log.scrollTop = log.scrollHeight;
 }
 
+function showSite(html, steps){
+  if (!html) return;
+  lastHtml = html;
+  openSiteBtn.style.display = '';
+  frame.srcdoc = html;
+  preview.classList.add('on');
+  $('previewTitle').textContent = steps ? `Сайт готов · шагов: ${steps}` : 'Собранный сайт';
+}
+function addSiteCard(bubble, html){
+  const card = document.createElement('div');
+  card.className = 'sitecard';
+  card.innerHTML = '<b>Сайт собран</b><div class="row">' +
+    '<button data-act="open">Открыть сайт</button>' +
+    '<button data-act="down" class="ghost">Скачать HTML</button></div>';
+  card.querySelector('[data-act="open"]').onclick = () => showSite(html);
+  card.querySelector('[data-act="down"]').onclick = () => downloadHtml();
+  bubble.appendChild(card);
+}
+function downloadHtml(){
+  if (!lastHtml) return;
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([lastHtml], {type: 'text/html'}));
+  a.download = 'index.html';
+  document.body.appendChild(a); a.click(); a.remove();
+}
 document.addEventListener('click', e => {
   const a = e.target.closest('a[data-site]');
-  if (a) { e.preventDefault(); if (lastHtml) showPreview(lastHtml); }
+  if (a){ e.preventDefault(); showSite(lastHtml); }
 });
-document.getElementById('closePreview').onclick = () => preview.classList.remove('on');
-document.getElementById('openTab').onclick = () => {
-  const blob = new Blob([lastHtml], {type:'text/html'});
-  window.open(URL.createObjectURL(blob), '_blank');
-};
+$('closePreview').onclick = () => preview.classList.remove('on');
+$('downloadBtn').onclick = downloadHtml;
+openSiteBtn.onclick = () => showSite(lastHtml);
 
+/* ---------- IndexedDB: память агента переживает перезагрузку ---------- */
+function idb(){
+  return new Promise((res, rej) => {
+    const r = indexedDB.open('kroha', 1);
+    r.onupgradeneeded = () => r.result.createObjectStore('kv');
+    r.onsuccess = () => res(r.result);
+    r.onerror = () => rej(r.error);
+  });
+}
+async function idbGet(key){
+  try{
+    const db = await idb();
+    return await new Promise((res, rej) => {
+      const req = db.transaction('kv', 'readonly').objectStore('kv').get(key);
+      req.onsuccess = () => res(req.result); req.onerror = () => rej(req.error);
+    });
+  }catch(e){ return null; }
+}
+async function idbPut(key, val){
+  try{
+    const db = await idb();
+    await new Promise((res, rej) => {
+      const tx = db.transaction('kv', 'readwrite').objectStore('kv').put(val, key);
+      tx.onsuccess = () => res(); tx.onerror = () => rej(tx.error);
+    });
+  }catch(e){ console.warn('idb', e); }
+}
+
+/* ---------- Python ---------- */
 const INIT = `
-import sys, json, pathlib
+import sys, json, io, zipfile, pathlib
 sys.path.insert(0, "/home/pyodide")
+from kroha import fetch as kfetch
 from kroha.agent import Agent
 
-_agent = Agent(pathlib.Path("/home/pyodide/.kroha"))
-for _p in sorted(pathlib.Path("/home/pyodide/data").glob("*.txt")):
-    _agent.learn_file(_p)
-_agent.train()
+HOME = pathlib.Path("/home/pyodide/.kroha")
+HOME.mkdir(parents=True, exist_ok=True)
+_agent = Agent(HOME)
+
+def _result(answer, intent, html=""):
+    return json.dumps({"answer": answer, "intent": intent, "html": html,
+                       "docs": len(_agent.bank)}, ensure_ascii=False)
+
+def _page_html():
+    slug = _agent.current_project()
+    if not slug:
+        return ""
+    page = _agent.projects / slug / "index.html"
+    return page.read_text(encoding="utf-8") if page.exists() else ""
+
+def restore_state(data):
+    if not data:
+        return json.dumps({"docs": len(_agent.bank)})
+    try:
+        with zipfile.ZipFile(io.BytesIO(bytes(data))) as archive:
+            archive.extractall("/home/pyodide")
+    except Exception as exc:
+        return json.dumps({"docs": len(_agent.bank), "error": str(exc)})
+    global _agent
+    _agent = Agent(HOME)
+    return json.dumps({"docs": len(_agent.bank)})
+
+def save_state():
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as archive:
+        for path in HOME.rglob("*"):
+            if path.is_file():
+                archive.write(path, str(path.relative_to("/home/pyodide")))
+    return buf.getvalue()
+
+def bootstrap():
+    if len(_agent.bank) == 0:
+        for path in sorted(pathlib.Path("/home/pyodide/data").glob("*.txt")):
+            _agent.learn_file(path)
+        _agent.train()
+    return json.dumps({"docs": len(_agent.bank), "html": _page_html()}, ensure_ascii=False)
 
 def chat(message):
     res = _agent.respond(message)
-    slug = _agent.current_project()
-    html = ""
-    if slug:
-        page = _agent.projects / slug / "index.html"
-        if page.exists():
-            html = page.read_text(encoding="utf-8")
-    return json.dumps({"answer": res["answer"], "intent": res["intent"], "html": html})
+    return _result(res["answer"], res["intent"], _page_html())
+
+def learn_url_text(url, title, text):
+    chunks = kfetch.split_passages(text) or [text]
+    for chunk in chunks:
+        _agent.learn(chunk, source=url, title=title or url)
+    _agent.train()
+    return _result(f"Прочитал «{title or url}»: {len(chunks)} фрагментов. "
+                   f"В памяти теперь {len(_agent.bank)} документов.", "learn_url", _page_html())
+
+def memory_info():
+    stats = _agent.stats()
+    return json.dumps({"docs": len(_agent.bank), "kb": stats["total_kb"],
+                       "index": stats["bytes_per_doc_index"]})
 `;
 
 async function bootApp(){
   try{
-    boottext.textContent = 'Загружаю Python…';
-    pyodide = await loadPyodide({indexURL: 'https://cdn.jsdelivr.net/pyodide/v0.26.4/full/'});
-    prog.style.width = '35%';
-    boottext.textContent = 'Загружаю numpy…';
-    await pyodide.loadPackage('numpy');
-    prog.style.width = '65%';
-    boottext.textContent = 'Забираю код агента и корпус…';
+    py = await loadPyodide({indexURL: 'https://cdn.jsdelivr.net/pyodide/v0.26.4/full/'});
+    prog.style.width = '30%'; boottext.textContent = 'Загружаю numpy…';
+    await py.loadPackage('numpy');
+    prog.style.width = '55%'; boottext.textContent = 'Забираю код агента и корпус…';
 
-    const files = await (await fetch('manifest.json', {cache:'no-store'})).json();
-    for (const dir of ['kroha', 'data']) pyodide.FS.mkdirTree('/home/pyodide/' + dir);
-    pyodide.FS.mkdirTree('/home/pyodide/.kroha');
+    const version = await fetch('version.json', {cache: 'no-store'}).then(r => r.json()).catch(() => ({}));
+    loadedVersion = version.ts || '';
+
+    const files = await fetch('manifest.json?v=' + loadedVersion, {cache: 'no-store'}).then(r => r.json());
+    for (const dir of ['kroha', 'data']) py.FS.mkdirTree('/home/pyodide/' + dir);
+    py.FS.mkdirTree('/home/pyodide/.kroha');
     let i = 0;
     for (const path of files){
-      const text = await (await fetch(path, {cache:'no-store'})).text();
-      pyodide.FS.writeFile('/home/pyodide/' + path, text, {encoding:'utf8'});
-      prog.style.width = (65 + 25 * (++i / files.length)) + '%';
+      const text = await fetch(path + '?v=' + loadedVersion, {cache: 'no-store'}).then(r => r.text());
+      py.FS.writeFile('/home/pyodide/' + path, text, {encoding: 'utf8'});
+      prog.style.width = (55 + 20 * (++i / files.length)) + '%';
     }
 
-    boottext.textContent = 'Учу память на корпусе…';
-    await pyodide.runPythonAsync(INIT);
-    chat = pyodide.globals.get('chat');
+    boottext.textContent = 'Поднимаю агента…';
+    await py.runPythonAsync(INIT);
+    api.chat = py.globals.get('chat');
+    api.learn = py.globals.get('learn_url_text');
+    api.save = py.globals.get('save_state');
+    api.restore = py.globals.get('restore_state');
+    api.bootstrap = py.globals.get('bootstrap');
+    api.memory = py.globals.get('memory_info');
+
+    const saved = await idbGet('state');
+    if (saved && saved.v === STATE_VERSION && saved.blob){
+      try { JSON.parse(api.restore(saved.blob)); } catch(e){ console.warn(e); }
+    }
+    const info = JSON.parse(api.bootstrap());
+    lastHtml = info.html || '';
+    if (lastHtml) openSiteBtn.style.display = '';
+    refreshMem();
+
     prog.style.width = '100%';
     boot.remove();
-    add('bot', 'Привет. Я Кроха — работаю прямо в браузере, без сервера и без чужих моделей.\n'
-      + 'Память: 16 байт на документ. Корпус уже прочитан.\n\n'
-      + 'Попробуй: <code>создай сайт для кофейни</code>, потом <code>сделай кнопку красной</code>.\n'
-      + '<span class="hint">Чтение ссылок здесь недоступно (браузер блокирует чужие сайты) — '
-      + 'для этого запусти локально или в Codespaces.</span>');
+    addBot('Привет. Я Кроха — работаю прямо в телефоне: без сервера и без чужих моделей.\n' +
+      'Память: ' + info.docs + ' документов, 16 байт на документ. Знания хранятся здесь, ' +
+      'переживают перезагрузку и никуда не уходят.\n\n' +
+      'Попробуй: <code>создай сайт для кофейни</code>, потом <code>сделай кнопку красной</code>.\n' +
+      'Или дай ссылку: <code>прочитай https://…</code> — прочитаю и соберу сайт по ней.');
   }catch(err){
-    boottext.innerHTML = 'Не удалось загрузиться: ' + esc(String(err)) +
-      '<br><br>Проверь сеть или открой локальную версию: <code>python -m kroha.server</code>';
+    boottext.innerHTML = 'Не удалось загрузиться: ' + esc(err) +
+      '<br><br>Проверь сеть и нажми «Обновить» ещё раз.';
   }
 }
+
+async function refreshMem(){
+  try{
+    const m = JSON.parse(api.memory());
+    meminfo.textContent = m.docs + ' док · ' + m.kb + ' КБ · ' + m.index + ' Б/док';
+  }catch(e){}
+}
+async function persist(){
+  try{
+    await idbPut('state', {v: STATE_VERSION, blob: api.save()});
+  }catch(e){ console.warn('save', e); }
+  refreshMem();
+}
+
+/* ---------- ссылки: браузер не пускает на чужие сайты, читаем через читалку ---------- */
+const READER = 'https://r.jina.ai/';
+async function readViaProxy(url){
+  const res = await fetch(READER + url, {headers: {'Accept': 'text/plain'}});
+  if (!res.ok) throw new Error('читалка ответила ' + res.status + ' (лимит?)');
+  const raw = await res.text();
+  const titleMatch = raw.match(/^Title:\s*(.+)$/m);
+  const cut = raw.indexOf('Markdown Content:');
+  const body = cut >= 0 ? raw.slice(cut + 'Markdown Content:'.length) : raw;
+  return {title: (titleMatch ? titleMatch[1] : url).trim(), body: body.trim()};
+}
+const URL_RE = /https?:\/\/[^\s<>"']+/g;
 
 async function send(text){
-  if (!text.trim() || !chat) return;
-  add('me', esc(text));
-  q.value = '';
-  go.disabled = true;
+  if (!text.trim() || !api.chat) return;
+  addMe(text);
+  q.value = ''; go.disabled = true;
   try{
-    const raw = chat(text);
-    const d = JSON.parse(raw);
-    add('bot', link(d.answer) + `<div class="meta">${esc(d.intent)}</div>`);
-    if (d.html) showPreview(d.html);
+    const urls = [...new Set(text.match(URL_RE) || [])];
+    if (urls.length && $('readlinks').checked){
+      for (const url of urls){
+        addNote('Читаю ' + url + ' …');
+        try{
+          const {title, body} = await readViaProxy(url);
+          const r = JSON.parse(api.learn(url, title, body));
+          addBot(r.answer, 'learn_url');
+          await persist();
+        }catch(err){
+          addBot('Не смог прочитать ссылку: ' + String(err.message || err) +
+            '\n\nБывает лимит у читалки — попробуй через минуту или вставь текст статьи сообщением.');
+        }
+      }
+      const rest = text.replace(URL_RE, ' ').replace(/\s+/g, ' ').trim();
+      if (!rest || /^(прочитай|прочти|запомни|изучи|открой)$/i.test(rest)) return;
+      text = rest;
+    }
+    const d = JSON.parse(api.chat(text));
+    const bubble = addBot(d.answer, d.intent);
+    if (d.html){
+      addSiteCard(bubble, d.html);
+      showSite(d.html);
+    }
+    await persist();
   }catch(err){
-    add('bot', 'Ошибка: ' + esc(String(err)));
+    addBot('Ошибка: ' + String(err.message || err));
   }finally{
-    go.disabled = false;
-    q.focus();
+    go.disabled = false; q.focus();
   }
 }
 
-document.getElementById('f').addEventListener('submit', e => { e.preventDefault(); send(q.value); });
+$('f').addEventListener('submit', e => { e.preventDefault(); send(q.value); });
+
+/* ---------- обновление приложения ---------- */
+$('updateBtn').onclick = async () => {
+  $('updateBtn').disabled = true;
+  toast('Проверяю обновления…');
+  try{
+    const v = await fetch('version.json?t=' + Date.now(), {cache: 'no-store'}).then(r => r.json());
+    if (v.ts && v.ts !== loadedVersion){
+      toast('Есть новая версия — обновляюсь');
+      if (window.caches) for (const k of await caches.keys()) await caches.delete(k);
+      setTimeout(() => location.replace(location.pathname + '?u=' + Date.now()), 700);
+      return;
+    }
+    if ('serviceWorker' in navigator){
+      const reg = await navigator.serviceWorker.getRegistration();
+      if (reg) await reg.update();
+    }
+    await refreshMem();
+    toast('Уже последняя версия');
+  }catch(e){ toast('Не смог проверить: ' + e.message); }
+  finally{ $('updateBtn').disabled = false; }
+};
+
+$('readlinks').checked = localStorage.getItem('readlinks') !== '0';
+$('readlinks').onchange = e => localStorage.setItem('readlinks', e.target.checked ? '1' : '0');
+
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
 bootApp();
 </script>
 </body>
