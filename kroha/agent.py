@@ -1,0 +1,371 @@
+"""The agent itself: learn -> train -> ask.
+
+Pipeline when a page arrives:
+    text -> 256-float vector -> 16-byte code -> appended to codes.bin
+    text -> trigram counts -> lm.pkl
+The float vector is thrown away after training: it was only needed to fit the
+codebooks. What stays on disk is the index (16 bytes per document) and the
+optional compressed payload.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import time
+from collections import Counter, defaultdict
+from pathlib import Path
+
+import numpy as np
+
+from . import fetch
+from .brain import NGramLM
+from .hashing import DIM, bucket_of, content_tokens, embed, fit_idf
+from .memory import MemoryBank
+from .pq import PQ
+
+_SENT = re.compile(r"(?<=[.!?…])\s+")
+_TOPIC_WORD = re.compile(r"[0-9a-zа-яё]{4,}")
+TOP_TOKENS_PER_CELL = 8
+RERANK_DOCS = 8
+
+
+class Agent:
+    def __init__(
+        self,
+        home: str | Path = ".kroha",
+        dim: int = DIM,
+        m: int = 16,
+        k: int = 256,
+        keep_payload: bool = True,
+    ):
+        self.home = Path(home)
+        self.home.mkdir(parents=True, exist_ok=True)
+        self.dim, self.m, self.k = dim, m, k
+        self.pq = PQ(dim=dim, m=m, k=k)
+        self.lm = NGramLM()
+        self.codebook: dict[str, dict[str, list[str]]] = {}
+        self.idf: np.ndarray | None = None
+        self.vectors: np.ndarray | None = None
+        self.fitted_docs = 0
+        self.bank = MemoryBank(self.home / "bank", m=m, keep_payload=keep_payload).load()
+
+        self._pending_meta: list[dict] = []
+        self._pending_texts: list[str] = []
+        self._page_cache: dict[str, str] = {}
+        self._load_state()
+
+    # ------------------------------------------------------------------ state
+    def _load_state(self) -> None:
+        if (self.home / "pq.npz").exists():
+            self.pq.load(self.home / "pq.npz")
+        if (self.home / "lm.pkl").exists():
+            self.lm = NGramLM.load(self.home / "lm.pkl")
+        if (self.home / "codebook.json").exists():
+            self.codebook = json.loads((self.home / "codebook.json").read_text(encoding="utf-8"))
+        if (self.home / "idf.npy").exists():
+            self.idf = np.load(self.home / "idf.npy")
+        if (self.home / "vectors.npy").exists():
+            self.vectors = np.load(self.home / "vectors.npy")
+        if (self.home / "state.json").exists():
+            self.fitted_docs = int(json.loads((self.home / "state.json").read_text())["fitted_docs"])
+
+    @property
+    def is_trained(self) -> bool:
+        return self.pq.centroids is not None
+
+    def embed(self, text: str, title: str = "") -> np.ndarray:
+        """Title goes into the vector too: a page title is the best free summary."""
+        return embed(f"{title}. {text}" if title else text, self.dim, self.idf)
+
+    # --------------------------------------------------------------- learning
+    def learn(self, text: str, source: str = "", title: str = "") -> None:
+        text = text.strip()
+        if len(text) < 20:
+            return
+        self._pending_texts.append(text)
+        self._pending_meta.append(
+            {"source": source, "title": title, "chars": len(text), "ts": round(time.time(), 3)}
+        )
+
+    def learn_url(self, url: str, max_chunks: int = 60) -> int:
+        title, text = fetch.fetch_text(url)
+        chunks = fetch.split_passages(text)[:max_chunks]
+        for chunk in chunks:
+            self.learn(chunk, source=url, title=title)
+        self._page_cache[url] = text
+        return len(chunks)
+
+    def learn_file(self, path: str | Path) -> int:
+        text = Path(path).read_text(encoding="utf-8")
+        chunks = fetch.split_passages(text) or [text]
+        for chunk in chunks:
+            self.learn(chunk, source=str(path), title=Path(path).stem)
+        return len(chunks)
+
+    # --------------------------------------------------------------- training
+    def train(self) -> dict:
+        """Fit the codebooks and the language model on everything learned so far.
+
+        The raw float vectors are kept in `vectors.npy` only while the text payload
+        exists, so the index can be refitted as the corpus grows. `drop_payload()`
+        throws them away together with the texts.
+        """
+        if not self._pending_texts and not len(self.bank):
+            raise RuntimeError("nothing learned yet")
+
+        if self._pending_texts:
+            pairs = [(m.get("title", ""), t) for m, t in zip(self._pending_meta, self._pending_texts)]
+            if self.idf is None:
+                raw = np.vstack([embed(f"{ti}. {tx}" if ti else tx, self.dim) for ti, tx in pairs])
+                self.idf = fit_idf(raw)
+                np.save(self.home / "idf.npy", self.idf)
+            new_vecs = np.vstack([self.embed(tx, ti) for ti, tx in pairs])
+
+            covers_bank = self.vectors is not None and len(self.vectors) == len(self.bank)
+            all_vecs = np.vstack([self.vectors, new_vecs]) if covers_bank else new_vecs
+            refit = covers_bank and (not self.is_trained or len(all_vecs) >= 1.5 * self.fitted_docs)
+
+            if refit:
+                self.bank.append(self.pq.encode(new_vecs), self._pending_meta, self._pending_texts)
+                self.pq.fit(all_vecs)
+                self.bank.rewrite_codes(self.pq.encode(all_vecs))
+                self.codebook = {}
+                self._rebuild_codebook()
+                self.fitted_docs = len(all_vecs)
+            else:
+                if not self.is_trained:
+                    self.pq.fit(all_vecs)
+                    self.fitted_docs = len(all_vecs)
+                codes = self.pq.encode(new_vecs)
+                self.bank.append(codes, self._pending_meta, self._pending_texts)
+                self._grow_codebook(codes, self._pending_texts)
+
+            self.vectors = all_vecs
+            np.save(self.home / "vectors.npy", self.vectors)
+            sentences = [s for t in self._pending_texts for s in _SENT.split(t) if s]
+            if self.lm.total:
+                self.lm.update(sentences)
+            else:
+                self.lm.fit(sentences)
+            self._pending_meta, self._pending_texts = [], []
+
+        self.pq.save(self.home / "pq.npz")
+        self.lm.save(self.home / "lm.pkl")
+        (self.home / "codebook.json").write_text(
+            json.dumps(self.codebook, ensure_ascii=False), encoding="utf-8"
+        )
+        (self.home / "state.json").write_text(json.dumps({"fitted_docs": self.fitted_docs}), encoding="utf-8")
+        self.bank.flush()
+        return self.stats()
+
+    def _rebuild_codebook(self) -> None:
+        codes, texts = [], []
+        for idx in range(len(self.bank)):
+            text = self.bank.get_text(idx)
+            if text is not None:
+                codes.append(self.bank.codes[idx])
+                texts.append(text)
+        if codes:
+            self._grow_codebook(np.vstack(codes), texts)
+
+    def _grow_codebook(self, codes: np.ndarray, texts: list[str]) -> None:
+        buckets: dict[int, dict[int, Counter[str]]] = defaultdict(lambda: defaultdict(Counter))
+        for j in range(self.m):
+            for code, text in zip(codes, texts):
+                buckets[j][int(code[j])].update(set(_TOPIC_WORD.findall(text.lower())))
+        for j, cells in buckets.items():
+            table = self.codebook.setdefault(str(j), {})
+            for cell, counter in cells.items():
+                counter.update(table.get(str(cell), []))
+                table[str(cell)] = [w for w, _ in counter.most_common(TOP_TOKENS_PER_CELL)]
+
+    # ----------------------------------------------------------------- asking
+    def sketch(self, code: np.ndarray) -> str:
+        """Decode the numbers back into the concepts they carry."""
+        words: list[str] = []
+        for j, cell in enumerate(code):
+            for w in self.codebook.get(str(j), {}).get(str(int(cell)), []):
+                if w not in words:
+                    words.append(w)
+        return ", ".join(words[:24])
+
+    def _resolve_text(self, idx: int, allow_network: bool = True) -> str | None:
+        text = self.bank.get_text(idx)
+        if text is not None:
+            return text
+        meta = self.bank.meta[idx]
+        url = meta.get("source", "")
+        if not allow_network or not url.startswith("http"):
+            return None
+        try:
+            if url not in self._page_cache:
+                _, page = fetch.fetch_text(url)
+                self._page_cache[url] = page
+            chunks = fetch.split_passages(self._page_cache[url])
+        except Exception:
+            return None
+        if not chunks:
+            return None
+        target = self.pq.decode(self.bank.codes[idx])
+        title = meta.get("title", "")
+        scores = [float(np.dot(self.embed(c, title), target)) for c in chunks]
+        return chunks[int(np.argmax(scores))]
+
+    def ask(self, question: str, topn: int = 3, allow_network: bool = True) -> dict:
+        if not self.is_trained or not len(self.bank):
+            return {"answer": "Я ещё ничего не читал. Сначала обучи меня.", "sources": [], "docs": []}
+
+        started = time.perf_counter()
+        qv = self.embed(question)
+        q_tokens = content_tokens(question)
+        pool = min(len(self.bank.codes), 256, max(32, int(0.1 * len(self.bank.codes))))
+        cand, _ = self.pq.search(qv, self.bank.codes, topn=pool)
+
+        # Cascade: cheap quantised vectors narrow the pool, then only a handful of
+        # documents pay for text lookup and sentence scoring.
+        rerank = self.pq.decode(self.bank.codes[cand]) @ qv
+        keep = cand[np.argsort(-rerank)[: min(RERANK_DOCS, len(cand))]]
+
+        docs: list[dict] = []
+        used_net = False
+        for rank, idx in enumerate(keep):
+            text = self._resolve_text(int(idx), allow_network)
+            meta = self.bank.meta[int(idx)]
+            if text is None:
+                docs.append(
+                    {
+                        "idx": int(idx),
+                        "source": meta.get("source", ""),
+                        "title": meta.get("title", ""),
+                        "score": 0.0,
+                        "sketch": self.sketch(self.bank.codes[idx]),
+                        "text": None,
+                    }
+                )
+                continue
+            used_net = used_net or bool(meta.get("source", "").startswith("http"))
+            sentences = self._rank_sentences(qv, q_tokens, text)
+            docs.append(
+                {
+                    "idx": int(idx),
+                    "source": meta.get("source", ""),
+                    "title": meta.get("title", ""),
+                    "score": sentences[0][0],
+                    "sentence": sentences[0][1],
+                    "second": sentences[1][1] if len(sentences) > 1 else "",
+                    "second_score": sentences[1][0] if len(sentences) > 1 else 0.0,
+                    "sketch": self.sketch(self.bank.codes[idx]),
+                    "text": text,
+                }
+            )
+
+        ranked = sorted(docs, key=lambda d: d["score"], reverse=True)
+        with_text = [d for d in ranked if d.get("sentence")]
+        if with_text:
+            top = with_text[0]
+            answer = top["sentence"]
+            if top["second"] and top["second_score"] > 0.85 * top["score"]:
+                answer = f"{answer} {top['second']}"
+        elif ranked:
+            answer = f"Помню по теме ({ranked[0]['title'] or ranked[0]['source']}): {ranked[0]['sketch']}"
+        else:
+            answer = "Ничего подходящего в памяти нет."
+
+        answer = self._shorten(answer)
+        best_score = ranked[0]["score"] if ranked else 0.0
+        return {
+            "answer": answer,
+            "confidence": round(best_score, 4),
+            "sources": sorted(
+                {d["source"] for d in ranked[:topn] if d["source"] and d["score"] >= 0.6 * best_score}
+            ),
+            "docs": ranked[:topn],
+            "latency_ms": round((time.perf_counter() - started) * 1000, 2),
+            "used_internet": used_net,
+        }
+
+    def _coverage(self, q_tokens: list[str], sentence: str) -> float:
+        """Share of the question's rare words the sentence contains.
+
+        Matching is on a 4-letter prefix, so сжать/сжатие/сжимается all count as the
+        same word — a poor man's stemmer that costs nothing.
+        """
+        if not q_tokens:
+            return 0.0
+        stems = {t[:4] for t in content_tokens(sentence)}
+        weight_sum = hit_sum = 0.0
+        for token in set(q_tokens):
+            weight = float(self.idf[bucket_of(token, self.dim)]) if self.idf is not None else 1.0
+            weight_sum += weight
+            if token[:4] in stems:
+                hit_sum += weight
+        return hit_sum / weight_sum if weight_sum else 0.0
+
+    @staticmethod
+    def _shorten(text: str, limit: int = 400) -> str:
+        if len(text) <= limit:
+            return text
+        cut = text.rfind(", ", 0, limit)
+        if cut < limit // 2:
+            cut = text.rfind(" ", 0, limit)
+        return text[: max(cut, limit // 2)].rstrip(" ,;:") + "…"
+
+    @staticmethod
+    def _usable(sentence: str) -> bool:
+        return (
+            len(sentence) >= 45
+            and not sentence.endswith((":", "см.", "…"))
+            and sentence.count("[") <= 2
+        )
+
+    def _rank_sentences(self, qv: np.ndarray, q_tokens: list[str], text: str) -> list[tuple[float, str]]:
+        sentences = [s.strip() for s in _SENT.split(text) if len(s.strip()) > 25]
+        sentences = [s for s in sentences if self._usable(s)] or sentences or [text.strip()]
+        # Coverage is nearly free, the hashed embedding is not: only the best few
+        # sentences per document get the expensive cosine.
+        covers = [(self._coverage(q_tokens, s), s) for s in sentences]
+        shortlist = [s for c, s in sorted(covers, reverse=True)[:4]] if any(c for c, _ in covers) else sentences[:2]
+        scored = []
+        for sentence in shortlist:
+            sim = float(np.dot(self.embed(sentence), qv))
+            cover = self._coverage(q_tokens, sentence)
+            fluency = max(0.0, min(1.0, (self.lm.logprob(sentence) + 9.0) / 9.0))
+            scored.append((0.45 * sim + 0.45 * cover + 0.10 * fluency, sentence))
+        scored.sort(reverse=True)
+        return scored
+
+    # ------------------------------------------------------------------ stats
+    def stats(self) -> dict:
+        sizes = self.bank.sizes()
+        extra = {
+            name: (self.home / name).stat().st_size
+            for name in ("pq.npz", "lm.pkl", "codebook.json", "idf.npy", "vectors.npy")
+            if (self.home / name).exists()
+        }
+        total = sum(sizes.values()) + sum(extra.values())
+        build_bytes = extra.pop("vectors.npy", 0)
+        docs = len(self.bank)
+        return {
+            "docs": docs,
+            "bytes_per_doc_index": self.m,
+            "index_bytes": sizes.get("codes.bin", 0),
+            "meta_bytes": sizes.get("meta.jsonl", 0),
+            "payload_bytes": sizes.get("payload.bin", 0),
+            "model_bytes": extra,
+            "build_artifact_bytes": build_bytes,
+            "total_bytes": total,
+            "total_kb": round(total / 1024, 1),
+            "float32_baseline_kb": round(docs * self.dim * 4 / 1024, 1),
+            "compression_vs_float32": round(docs * self.dim * 4 / max(1, sizes.get("codes.bin", 1)), 1),
+        }
+
+    def drop_payload(self) -> int:
+        """Go into 'codes only' mode: keep the 16-byte index, refetch texts from the net."""
+        freed = self.bank.drop_payload()
+        vectors = self.home / "vectors.npy"
+        if vectors.exists():
+            freed += vectors.stat().st_size
+            vectors.unlink()
+        self.vectors = None
+        return freed
