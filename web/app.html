@@ -45,7 +45,7 @@
   }
   .msg.me .bubble{background:var(--me);border-color:transparent;color:#fff}
   .bubble a{color:var(--acc)}
-  .bubble code{background:#0f1620;padding:1px 5px;border-radius:5px;font-size:.92em}
+  .bubble code{background:#0f1620;padding:1px 4px;border-radius:5px;font-size:.92em}
   .meta{margin-top:6px;color:var(--muted);font-size:12px}
   .sitecard{
     margin-top:10px;padding:12px;border:1px solid var(--line);border-radius:12px;background:#0f1620;
@@ -348,7 +348,7 @@ async function bootApp(){
     addBot('Привет. Я Кроха — работаю прямо в телефоне: без сервера и без чужих моделей.\n' +
       'Память: ' + info.docs + ' документов, 16 байт на документ. Знания хранятся здесь, ' +
       'переживают перезагрузку и никуда не уходят.\n\n' +
-      'Попробуй: <code>создай сайт для кофейни</code>, потом <code>сделай кнопку красной</code>.\n' +
+      'Попробуй: <code>создай сайт для кофейни</code> — потом <code>сделай кнопку красной</code>.\n' +
       'Или дай ссылку: <code>прочитай https://…</code> — прочитаю и соберу сайт по ней.');
   }catch(err){
     boottext.innerHTML = 'Не удалось загрузиться: ' + esc(err) +
