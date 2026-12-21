@@ -145,7 +145,9 @@ function addBot(html, meta){
   row.className = 'msg bot';
   const b = document.createElement('div');
   b.className = 'bubble';
-  b.innerHTML = esc(html).replace(/(\/site\/[\w-]+\/?)/g, '<a href="#" data-site="$1">$1</a>') +
+  b.innerHTML = esc(html)
+    .replace(/&lt;code&gt;/g, '<code>').replace(/&lt;\/code&gt;/g, '</code>')
+    .replace(/(\/site\/[\w-]+\/?)/g, '<a href="#" data-site="$1">$1</a>') +
     (meta ? `<div class="meta">${esc(meta)}</div>` : '');
   row.appendChild(b); log.appendChild(row); log.scrollTop = log.scrollHeight;
   return b;
@@ -228,7 +230,7 @@ async function idbPut(key, val){
 
 /* ---------- Python ---------- */
 const INIT = `
-import sys, json, io, zipfile, pathlib
+import sys, json, io, base64, zipfile, pathlib
 sys.path.insert(0, "/home/pyodide")
 from kroha import fetch as kfetch
 from kroha.agent import Agent
@@ -253,7 +255,8 @@ def restore_state(data):
     if not data:
         return json.dumps({"docs": len(_agent.bank)})
     try:
-        with zipfile.ZipFile(io.BytesIO(bytes(data))) as archive:
+        raw = base64.b64decode(data)
+        with zipfile.ZipFile(io.BytesIO(raw)) as archive:
             archive.extractall("/home/pyodide")
     except Exception as exc:
         return json.dumps({"docs": len(_agent.bank), "error": str(exc)})
@@ -266,7 +269,8 @@ def save_state():
         for path in HOME.rglob("*"):
             if path.is_file():
                 archive.write(path, str(path.relative_to("/home/pyodide")))
-    return buf.getvalue()
+    # base64: PyProxy с байтами IndexedDB не принимает, строка — принимает
+    return base64.b64encode(buf.getvalue()).decode("ascii")
 
 def bootstrap():
     if len(_agent.bank) == 0:

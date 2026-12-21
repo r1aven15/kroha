@@ -95,9 +95,11 @@ def test_state_zip_contains_bank_and_projects(browser):
     ns, root = browser
     ns["bootstrap"]()
     ns["chat"]("создай сайт для кофейни")
-    blob = bytes(ns["save_state"]())
+    import base64
     import io
     import zipfile
+
+    blob = base64.b64decode(ns["save_state"]())
 
     with zipfile.ZipFile(io.BytesIO(blob)) as archive:
         names = archive.namelist()
