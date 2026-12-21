@@ -53,6 +53,7 @@ class Agent:
         self._pending_meta: list[dict] = []
         self._pending_texts: list[str] = []
         self._page_cache: dict[str, str] = {}
+        self._net_fetches = 0
         self._load_state()
 
     # ------------------------------------------------------------------ state
@@ -202,6 +203,7 @@ class Agent:
             if url not in self._page_cache:
                 _, page = fetch.fetch_text(url)
                 self._page_cache[url] = page
+                self._net_fetches += 1
             chunks = fetch.split_passages(self._page_cache[url])
         except Exception:
             return None
@@ -217,6 +219,7 @@ class Agent:
             return {"answer": "Я ещё ничего не читал. Сначала обучи меня.", "sources": [], "docs": []}
 
         started = time.perf_counter()
+        self._net_fetches = 0
         qv = self.embed(question)
         q_tokens = content_tokens(question)
         pool = min(len(self.bank.codes), 256, max(32, int(0.1 * len(self.bank.codes))))
@@ -228,7 +231,6 @@ class Agent:
         keep = cand[np.argsort(-rerank)[: min(RERANK_DOCS, len(cand))]]
 
         docs: list[dict] = []
-        used_net = False
         for rank, idx in enumerate(keep):
             text = self._resolve_text(int(idx), allow_network)
             meta = self.bank.meta[int(idx)]
@@ -244,7 +246,6 @@ class Agent:
                     }
                 )
                 continue
-            used_net = used_net or bool(meta.get("source", "").startswith("http"))
             sentences = self._rank_sentences(qv, q_tokens, text)
             docs.append(
                 {
@@ -282,7 +283,7 @@ class Agent:
             ),
             "docs": ranked[:topn],
             "latency_ms": round((time.perf_counter() - started) * 1000, 2),
-            "used_internet": used_net,
+            "used_internet": self._net_fetches > 0,
         }
 
     def _coverage(self, q_tokens: list[str], sentence: str) -> float:
