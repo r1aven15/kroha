@@ -249,6 +249,7 @@ def _page_html():
     return page.read_text(encoding="utf-8") if page.exists() else ""
 
 def restore_state(data):
+    global _agent
     if not data:
         return json.dumps({"docs": len(_agent.bank)})
     try:
@@ -256,7 +257,6 @@ def restore_state(data):
             archive.extractall("/home/pyodide")
     except Exception as exc:
         return json.dumps({"docs": len(_agent.bank), "error": str(exc)})
-    global _agent
     _agent = Agent(HOME)
     return json.dumps({"docs": len(_agent.bank)})
 
@@ -286,6 +286,14 @@ def learn_url_text(url, title, text):
     _agent.train()
     return _result(f"Прочитал «{title or url}»: {len(chunks)} фрагментов. "
                    f"В памяти теперь {len(_agent.bank)} документов.", "learn_url", _page_html())
+
+def sources():
+    seen = {}
+    for meta in _agent.bank.meta:
+        key = meta.get("source") or ""
+        if key:
+            seen[key] = meta.get("title") or key
+    return json.dumps(seen, ensure_ascii=False)
 
 def memory_info():
     stats = _agent.stats()
