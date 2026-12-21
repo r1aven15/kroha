@@ -99,6 +99,7 @@ class Agent:
         self.rules: list[dict] = []
         self.reminders: list[dict] = []
         self.skills = Skills(self)
+        self.last_source: str | None = None
         self.projects = self.home / "projects"
         self.projects.mkdir(parents=True, exist_ok=True)
         self.llm = llm or from_env()
@@ -142,6 +143,8 @@ class Agent:
         text = text.strip()
         if len(text) < (3 if kind == "note" else 20):
             return
+        if source and kind == "doc":
+            self.last_source = source
         self._pending_texts.append(text)
         self._pending_meta.append(
             {
@@ -609,6 +612,10 @@ class Agent:
             if any(stem in low for stem in stems):
                 return note
         return None
+
+    def last_read(self) -> str | None:
+        """Что читали последним: «скинул ссылку — сделай по ней» должно работать буквально."""
+        return self.last_source
 
     def doc_text(self, source: str, limit: int = 6000) -> str:
         """Весь текст документа, а не один фрагмент: рецепт часто размазан по кускам."""

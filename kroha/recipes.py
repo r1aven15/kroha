@@ -78,6 +78,12 @@ def find_recipe(agent, topic: str, extra: str = "сайт лендинг стр�
     if not len(agent.bank):
         return None
 
+    recent = agent.last_read() if hasattr(agent, "last_read") else None
+    if recent:
+        steps = extract_steps(agent.doc_text(recent))
+        if len(steps) >= 2:
+            return Recipe(topic=topic, steps=steps, source=recent, title=recent.rsplit("/", 1)[-1])
+
     tokens = [t for t in content_tokens(f"{topic} {extra}") if len(t) > 2]
     for idx in agent.search_lexical(tokens, limit=6):
         meta = agent.bank.meta[idx]

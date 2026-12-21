@@ -50,6 +50,20 @@ def test_recipe_is_none_without_material(tmp_path):
     assert recipes.find_recipe(a, "сайт лендинг") is None
 
 
+def test_last_read_material_wins_over_older_guides(agent):
+    agent.learn(
+        "Как сделать сайт-визитку.\n1. Возьмите имя, услуги и телефон.\n"
+        "2. Соберите один экран с заголовком и кнопкой связи.\n3. Проверьте на телефоне.",
+        source="vizitka.html",
+        title="Визитка",
+    )
+    agent.train()
+    result = agent.respond("создай сайт для мастера маникюра")
+    assert "vizitka.html" in result["answer"] or "3 шага" in result["answer"]
+    html = (agent.projects / "dlya-mastera-manikyura" / "index.html").read_text(encoding="utf-8")
+    assert "Соберите один экран" in html
+
+
 def test_site_is_built_from_the_recipe(agent):
     result = agent.respond("создай сайт для кофейни")
     assert result["intent"] == "make_site"

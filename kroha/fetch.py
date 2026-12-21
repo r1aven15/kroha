@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import urllib.parse
 import urllib.request
 from html.parser import HTMLParser
 
@@ -49,7 +50,19 @@ def html_to_text(html: str) -> tuple[str, str]:
     return parser.title.strip(), text.strip()
 
 
+def encode_url(url: str) -> str:
+    """Русские буквы в ссылке — норма: percent-кодируем путь и запрос, схему не трогаем."""
+    parts = urllib.parse.urlsplit(url)
+    if not parts.scheme:
+        url = "https://" + url
+        parts = urllib.parse.urlsplit(url)
+    path = urllib.parse.quote(parts.path, safe="/%~!$&'()*+,;=:@")
+    query = urllib.parse.quote(parts.query, safe="=&%~!$'()*+,;:@/?")
+    return urllib.parse.urlunsplit((parts.scheme, parts.netloc, path, query, parts.fragment))
+
+
 def fetch_text(url: str, timeout: float = 15.0) -> tuple[str, str]:
+    url = encode_url(url)
     req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept-Language": "ru,en"})
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         raw = resp.read()
